@@ -77,13 +77,18 @@ r = commande(H, c, cle); print(r.stdout, r.stderr[-1500:]); voir("C'est install�
 m = attendre(bien); voir(bool(m), 'la machine se présente et envoie ses mesures : ' + json.dumps(m and {'nom': m['name'], 'info': m['info']}, ensure_ascii=False)[:500])
 s = api('GET', '/api/collections/system_stats/records?perPage=1', None, jeton)['items']; print('  mesures :', {k: s[0]['stats'].get(k) for k in ('cpu', 'm', 'mu', 'd', 'du')} if s else 'pas encore')
 if WIN:
-    q = lancer('powershell', '-NoProfile', '-Command', '$p=Get-CimInstance Win32_Process -Filter "Name=\'beszel-agent.exe\'"; $o=Invoke-CimMethod $p GetOwner; $o.User; $p.CommandLine; (Get-NetTCPConnection -OwningProcess $p.ProcessId -State Listen -EA SilentlyContinue).LocalPort').stdout; print(q)
+    q = lancer('powershell', '-NoProfile', '-Command', '$p=Get-CimInstance Win32_Process -Filter "Name=\'beszel-agent.exe\'"; (Get-Process beszel-agent -IncludeUserName).UserName; $p.CommandLine; (Get-NetTCPConnection -OwningProcess $p.ProcessId -State Listen -EA SilentlyContinue).LocalPort').stdout; print(q)
     voir('LOCAL SERVICE' in q, 'il tourne sous le compte sans droits de Windows'); voir(c not in q, "le code ne se voit pas dans la liste des programmes")
     q = lancer('icacls', os.environ['ProgramFiles'] + '\\infra-room-mesures\\code').stdout; print(q); voir('Users' not in q and 'Everyone' not in q, 'les autres utilisateurs ne peuvent pas lire le code')
 
-etape('Deuxième installation par-dessus, puis arrêt brutal')
-r = commande(H, code(), cle); voir("C'est installé" in r.stdout, 'la commande se rejoue'); time.sleep(5)
+etape('Deuxième installation par-dessus')
+r = commande(H, c, cle); voir("C'est installé" in r.stdout, 'la commande se rejoue'); time.sleep(5)
 voir(bool(attendre(bien)) and len(machines()) == 1, 'toujours une seule machine')
+
+if WIN:
+    etape('Programme tué : Windows le relance')
+    q = lancer('powershell', '-NoProfile', '-Command', 'Stop-Process -Name beszel-agent -Force; Start-Sleep 4; $t=Get-ScheduledTask infra-room-mesures; "etat " + $t.State; "reveil " + [int](((Get-ScheduledTaskInfo $t).NextRunTime - (Get-Date)).TotalMinutes)').stdout; print(q)
+    voir('etat Ready' in q and any(f'reveil {k}' in q for k in range(6)), 'la tâche attend et repart dans 5 minutes au plus')
 
 etape('Déplacer vers une autre adresse')
 r = commande('deplacer', H2); print(r.stdout, r.stderr[-800:]); voir("C'est fait" in r.stdout, 'la commande va au bout')
