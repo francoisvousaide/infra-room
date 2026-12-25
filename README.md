@@ -69,3 +69,7 @@ Pour mesurer une machine, clique sur « Mémoire et disque » : la carte donne u
 | `workflows/` | Les workflows n8n, fabriqués par `outils/fabriquer-workflows.py` |
 | `caddy/`, `spark/` | Les réglages ajoutés à Spark |
 | `essais/` | Les essais des mesures, joués sur des machines jetables de GitHub |
+
+## Licence
+
+Infra Room est sous [licence MIT](LICENSE). Spark, Beszel, n8n et les autres logiciels installés à côté gardent chacun leur propre licence.
