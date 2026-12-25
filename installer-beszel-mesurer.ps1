@@ -16,7 +16,12 @@ function Installer-Mesures([string]$a1, [string]$a2, [string]$a3) {
   function Joindre([string]$h) { try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 "$h/infra-room/"; $true } catch { $false } }
   function Arreter {
     if (Get-ScheduledTask -TaskName $nom -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $nom -ErrorAction SilentlyContinue }
-    Get-Process beszel-agent -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object { Stop-Process -Id $_.Id -Force; $null = $_.WaitForExit(10000) }
+    # Windows l'arrete parfois de lui-meme pendant qu'on le cherche : on regarde jusqu'a ce qu'il n'y soit plus.
+    foreach ($i in 1..20) {
+      $p = Get-Process beszel-agent -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }; if (-not $p) { return }
+      $p | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500
+    }
+    throw "le programme de mesure déjà installé ne s'arrête pas"
   }
   function Demarrer {
     Start-ScheduledTask -TaskName $nom; Start-Sleep 5

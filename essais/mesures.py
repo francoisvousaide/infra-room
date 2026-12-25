@@ -82,7 +82,7 @@ if WIN:
     q = lancer('icacls', os.environ['ProgramFiles'] + '\\infra-room-mesures\\code').stdout; print(q); voir('Users' not in q and 'Everyone' not in q, 'les autres utilisateurs ne peuvent pas lire le code')
 
 etape('Deuxième installation par-dessus')
-r = commande(H, c, cle); voir("C'est installé" in r.stdout, 'la commande se rejoue'); time.sleep(5)
+r = commande(H, c, cle); print(r.stdout, r.stderr[-800:]); voir("C'est installé" in r.stdout, 'la commande se rejoue'); time.sleep(5)
 voir(bool(attendre(bien)) and len(machines()) == 1, 'toujours une seule machine')
 
 if WIN:
