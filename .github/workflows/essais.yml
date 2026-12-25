@@ -1,0 +1,25 @@
+# Essaie les commandes de mesure sur de vraies machines jetables : Windows, Mac et Linux.
+name: Essais des mesures
+on:
+  push:
+    paths: ['installer-beszel-mesurer.*', 'essais/**', '.github/workflows/essais.yml']
+permissions:
+  contents: read
+jobs:
+  mesures:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: python3 essais/mesures.py
+        if: runner.os != 'Windows'
+      - run: python essais/mesures.py
+        if: runner.os == 'Windows'
