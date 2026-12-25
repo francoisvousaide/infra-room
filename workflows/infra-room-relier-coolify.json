@@ -1,0 +1,527 @@
+{
+  "name": "Infra Room - relier Coolify",
+  "nodes": [
+    {
+      "id": "jp0",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "infra-room/relier-coolify",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "infra-room-relier-coolify"
+    },
+    {
+      "id": "jp1",
+      "name": "Garde",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Seule l'entree privee de Caddy presente ce nom ; un appel venu d'Internet en porte un autre.\nconst j = $input.first().json, h = j.headers;\nif (h && h.host !== 'infra-room.prive') throw new Error('appel refuse');\nreturn [{ json: { retirer: (j.body || {}).retirer === true } }];"
+      }
+    },
+    {
+      "id": "jp2",
+      "name": "Retirer ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.retirer }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "jp20",
+      "name": "Oublier",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        -200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_delier('Coolify') AS etat",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "jp4",
+      "name": "Etat",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_etat() AS etat",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RO@",
+          "name": "spark-app-ro"
+        }
+      }
+    },
+    {
+      "id": "jp5",
+      "name": "Droits",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const ETAT = $input.first().json.etat;\nconst a = ETAT.coolify, base = `http://${a ? a.adresse : '127.0.0.1'}:8000/api/v1`;\nreturn ['servers/aucun/validate', 'services/aucun/start', 'servers/aucun/registries'].map(x => ({ json: { url: `${base}/${x}` } }));"
+      }
+    },
+    {
+      "id": "jp6",
+      "name": "Essayer les droits",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@COOLIFY@",
+          "name": "Infra Room - Coolify"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp7",
+      "name": "Trop de droits",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Un droit absent se dit « Missing required permissions ». Toute autre reponse nette veut dire que la cle a ce droit.\nconst l = $input.all().map(i => i.json);\nreturn [{ json: { trop: l.some(x => { const c = Number(x.statusCode) || 0; return [200, 400, 404, 405, 422].includes(c); }) } }];"
+      }
+    },
+    {
+      "id": "jp8",
+      "name": "Coolify",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const ETAT = $('Etat').first().json.etat;\nconst a = ETAT.coolify, base = `http://${a ? a.adresse : '127.0.0.1'}:8000/api/v1`;\nreturn [{ json: { url: `${base}/servers` } }];"
+      }
+    },
+    {
+      "id": "jp9",
+      "name": "Lire serveurs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@COOLIFY@",
+          "name": "Infra Room - Coolify"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp10",
+      "name": "Trier serveurs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const ETAT = $('Etat').first().json.etat;\nconst a = ETAT.coolify, base = `http://${a ? a.adresse : '127.0.0.1'}:8000/api/v1`;\nconst c = Number($json.statusCode) || 0, dit = String(($json.body && $json.body.message) || '');\nconst sans = d => [{ json: { d, url: `${base}/version` } }];\nif (c === 401) return sans({ refus: true });\nif (c === 403) return sans(/disabled/i.test(dit) ? { eteinte: true } : /not allowed/i.test(dit) ? { adresse: true } : { refus: true, droit: true });\nif (c !== 200 || !Array.isArray($json.body)) return sans({ muet: true });\n// Le serveur ou Coolify est installe s'appelle « host.docker.internal » ; un autre se reconnait a son adresse privee.\nconst l = $json.body.filter(s => s && /^[A-Za-z0-9-]{8,40}$/.test(s.uuid || '')).map(s => ({ uuid: s.uuid, machine: /^(host\\.docker\\.internal|localhost|127\\.0\\.0\\.1)$/.test(s.ip) ? a.machine : (ETAT.machines.find(m => m.liens.some(x => x.ip === s.ip)) || {}).id })).filter(s => s.machine).slice(0, 10);\nreturn l.length ? l.map(s => ({ json: { machine: s.machine, url: `${base}/servers/${s.uuid}/resources` } })) : sans({ conteneurs: [], complet: false });"
+      }
+    },
+    {
+      "id": "jp11",
+      "name": "Lire ressources",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@COOLIFY@",
+          "name": "Infra Room - Coolify"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp12",
+      "name": "Trier ressources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const ETAT = $('Etat').first().json.etat;\nconst a = ETAT.coolify, base = `http://${a ? a.adresse : '127.0.0.1'}:8000/api/v1`;\nconst q = $('Trier serveurs').all().map(i => i.json), r = $input.all().map(i => i.json);\nif (q.length !== r.length) throw new Error('reponses manquantes');\nconst sans = (d, seuls = []) => [{ json: { d, seuls, url: `${base}/version` } }];\nif (q[0].d) return sans(q[0].d);\nlet complet = true; const l = [];\nr.forEach((x, i) => { if (Number(x.statusCode) === 200 && Array.isArray(x.body)) x.body.forEach(b => b && /^[A-Za-z0-9-]{8,40}$/.test(b.uuid || '') && l.push({ uuid: b.uuid, nom: b.name, type: String(b.type || ''), status: b.status, machine: q[i].machine })); else complet = false; });\nif (!l.length) return sans(complet ? { conteneurs: [], complet } : { muet: true });\nconst services = l.filter(x => x.type === 'service').slice(0, 60), seuls = l.filter(x => x.type !== 'service').slice(0, 60);\nreturn services.length ? services.map((x, i) => ({ json: { machine: x.machine, complet, seuls: i ? [] : seuls, url: `${base}/services/${x.uuid}` } })) : sans({ conteneurs: [], complet }, seuls);"
+      }
+    },
+    {
+      "id": "jp13",
+      "name": "Lire services",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@COOLIFY@",
+          "name": "Infra Room - Coolify"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp14",
+      "name": "Trier Coolify",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Seuls le nom, l'image et l'etat sont repris. Ni reglage, ni mot de passe : cette cle ne les voit pas.\nconst q = $('Trier ressources').all().map(i => i.json), r = $input.all().map(i => i.json);\nif (q.length !== r.length) throw new Error('reponses manquantes');\nconst CONNUS = [[/n8nio\\/runners/, 'n8n runners', 'Automatisation et données'], [/n8nio\\/n8n/, 'n8n', 'Automatisation et données'], [/postgres|pgvector/, 'Postgres', 'Automatisation et données'], [/speaches|whisper/, 'Whisper', 'IA'], [/ollama/, 'Ollama', 'IA'], [/redis|valkey|dragonfly/, 'Redis', 'Automatisation et données'], [/mariadb/, 'MariaDB', 'Automatisation et données'], [/mysql/, 'MySQL', 'Automatisation et données'], [/uptime-kuma/, 'Uptime', 'Réseau et supervision'], [/beszel/, 'Beszel', 'Réseau et supervision']];\nconst propre = (t, n) => String(t || '').replace(/[^\\p{L}\\p{N} ().,_-]/gu, '').trim().slice(0, n), ok = s => /^running/i.test(String(s || ''));\nconst fiche = (x, image, machine) => { const k = CONNUS.find(c => c[0].test(`${image || ''}`.toLowerCase())) || CONNUS.find(c => c[0].test(`${x.type || ''} ${x.name || x.nom || ''}`.toLowerCase())); return { ref: String(x.uuid), nom: k ? k[1] : propre(x.human_name || x.name || x.nom, 60), usage: k ? k[2] : '', ok: ok(x.status), machine }; };\nconst l = q.flatMap(x => x.seuls || []).map(x => fiche(x, '', x.machine)); let complet = !q[0].d || q[0].d.complet !== false;\nif (q[0].d && !q[0].d.conteneurs) return [{ json: { releve: JSON.stringify(q[0].d) } }];\nif (!q[0].d) r.forEach((x, i) => { const b = x.body; if (!q[i].complet) complet = false; if (Number(x.statusCode) !== 200 || !b) { complet = false; return; } [...(b.applications || []), ...(b.databases || [])].filter(y => y && y.uuid).forEach(y => l.push(fiche(y, y.image, q[i].machine))); });\nreturn [{ json: { releve: JSON.stringify(!l.length && !complet ? { muet: true } : { conteneurs: l.filter(x => x.nom), complet }) } }];"
+      }
+    },
+    {
+      "id": "jp15",
+      "name": "Enregistrer Coolify",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT CASE WHEN $2::jsonb = 'true' THEN jsonb_build_object('erreur', 'Cette clé peut faire plus que lire. Crée-en une avec seulement « Read »')\n  WHEN $1::jsonb->>'eteinte' = 'true' THEN jsonb_build_object('erreur', 'Dans Coolify, l''accès par clé est éteint. Allume « API access » dans les réglages, page « Advanced »')\n  WHEN $1::jsonb->>'adresse' = 'true' THEN jsonb_build_object('erreur', 'Coolify n''accepte pas l''adresse de cette machine. Regarde la liste d''adresses permises, page « Advanced »')\n  WHEN $1::jsonb->>'droit' = 'true' THEN jsonb_build_object('erreur', 'Il manque à cette clé le droit de lire. Crée-en une avec « Read », pour toute l''équipe')\n  WHEN $1::jsonb->>'refus' = 'true' THEN jsonb_build_object('erreur', 'Coolify refuse cette clé. Vérifie que tu l''as copiée en entier')\n  WHEN $1::jsonb->>'muet' = 'true' THEN jsonb_build_object('erreur', 'Coolify ne répond pas. Réessaie dans un instant')\n  WHEN $1::jsonb->'conteneurs' = '[]' THEN jsonb_build_object('erreur', 'Coolify ne montre rien avec cette clé')\n  ELSE jp_coolify($1::jsonb, true) END AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve, JSON.stringify($('Trop de droits').first().json.trop)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Garde",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Garde": {
+      "main": [
+        [
+          {
+            "node": "Retirer ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retirer ?": {
+      "main": [
+        [
+          {
+            "node": "Oublier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Etat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Etat": {
+      "main": [
+        [
+          {
+            "node": "Droits",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Droits": {
+      "main": [
+        [
+          {
+            "node": "Essayer les droits",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Essayer les droits": {
+      "main": [
+        [
+          {
+            "node": "Trop de droits",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trop de droits": {
+      "main": [
+        [
+          {
+            "node": "Coolify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Coolify": {
+      "main": [
+        [
+          {
+            "node": "Lire serveurs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire serveurs": {
+      "main": [
+        [
+          {
+            "node": "Trier serveurs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier serveurs": {
+      "main": [
+        [
+          {
+            "node": "Lire ressources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire ressources": {
+      "main": [
+        [
+          {
+            "node": "Trier ressources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier ressources": {
+      "main": [
+        [
+          {
+            "node": "Lire services",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire services": {
+      "main": [
+        [
+          {
+            "node": "Trier Coolify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier Coolify": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer Coolify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "executionTimeout": 45
+  }
+}

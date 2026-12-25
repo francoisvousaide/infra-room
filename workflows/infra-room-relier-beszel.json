@@ -1,0 +1,329 @@
+{
+  "name": "Infra Room - relier Beszel",
+  "nodes": [
+    {
+      "id": "jp0",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "infra-room/relier-beszel",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "infra-room-relier-beszel"
+    },
+    {
+      "id": "jp1",
+      "name": "Garde",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Seule l'entree privee de Caddy presente ce nom ; un appel venu d'Internet en porte un autre.\nconst j = $input.first().json, h = j.headers;\nif (h && h.host !== 'infra-room.prive') throw new Error('appel refuse');\nreturn [{ json: { retirer: (j.body || {}).retirer === true } }];"
+      }
+    },
+    {
+      "id": "jp2",
+      "name": "Retirer ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.retirer }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "jp20",
+      "name": "Oublier",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        -200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_delier('Beszel') AS etat",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "jp4",
+      "name": "Essayer Beszel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "url": "http://beszel:8090/api/beszel/info",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@BESZEL@",
+          "name": "Infra Room - Beszel"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp5",
+      "name": "Compte",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const c = Number($json.statusCode) || 0;\nif (c !== 200 && c !== 401 && c !== 403) return [{ json: { ok: true } }];\nreturn [{ json: { ok: c === 200 } }];"
+      }
+    },
+    {
+      "id": "jp6",
+      "name": "Mesures",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const b = 'http://beszel:8090/api/collections/';\nreturn ['systems/records?perPage=200&fields=id,host,status', 'system_details/records?perPage=200&fields=system,os_name,cpu', \"system_stats/records?perPage=1000&sort=-created&fields=system,created,stats.m,stats.mu,stats.d,stats.du,stats.cpu&filter=\" + encodeURIComponent(\"type='1m'\"), \"system_stats/records?perPage=1000&sort=-created&fields=system,created,stats.cpu&filter=\" + encodeURIComponent(\"type='20m'\")].map(x => ({ json: { url: b + x } }));"
+      }
+    },
+    {
+      "id": "jp7",
+      "name": "Lire Beszel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@BESZEL@",
+          "name": "Infra Room - Beszel"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp8",
+      "name": "Trier Beszel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r = $input.all().map(i => i.json), c = r.map(x => Number(x.statusCode) || 0), l = i => (r[i].body && Array.isArray(r[i].body.items) ? r[i].body.items : null);\nconst rendre = d => [{ json: { releve: JSON.stringify(d) } }];\nif (r.length !== 4) return rendre({ muet: true });\nif (c.some(x => x === 401 || x === 403)) return rendre({ refus: true });\nif (c.some(x => x !== 200) || !l(0) || !l(1) || !l(2) || !l(3)) return rendre({ muet: true });\n// Un jeton efface ou perime ne donne pas d'erreur : Beszel rend une liste vide. L'essai du compte le dit.\nif (!$('Compte').first().json.ok) return rendre({ refus: true });\nconst go = v => Math.round(Number(v) * 10) / 10, paire = (u, t) => Number(t) > 0 && Number(u) >= 0 ? [go(u), Math.round(Number(t))] : null, propre = t => String(t || '').replace(/[^\\p{L}\\p{N} ().,/_-]/gu, '').trim().slice(0, 60);\nconst pc = v => Number.isFinite(v) && v >= 0 && v <= 100 ? Math.round(v) : null;\nconst courbe = (k, id, duree) => { const d = Date.now() / 1000 - duree; return l(k).filter(x => x.system === id).map(x => [Math.round(Date.parse(String(x.created).replace(' ', 'T')) / 1000), pc((x.stats || {}).cpu)]).filter(x => x[0] > d && x[1] !== null).reverse(); };\nreturn rendre({ mesures: l(0).filter(s => s && s.id).map(s => {\n  const x = l(2).find(k => k.system === s.id), i = l(1).find(k => k.system === s.id) || {}, e = (x && x.stats) || {};\n  return { ip: String(s.host || '').slice(0, 60), mem: paire(e.mu, e.m), disque: paire(e.du, e.d), cpu: pc(e.cpu), heure: courbe(2, s.id, 3600), jour: courbe(3, s.id, 86400), quand: x ? String(x.created).replace(' ', 'T') : null, version: propre(i.os_name).replace(/^(macOS|Linux) /, ''), modele: propre(i.cpu).replace(/^Apple /, '') };\n// Machine reinstallee : deux fiches pour la meme adresse, la mesure la plus recente passe devant.\n}).sort((a, b) => String(b.quand || '').localeCompare(String(a.quand || ''))) });"
+      }
+    },
+    {
+      "id": "jp9",
+      "name": "Enregistrer Beszel",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT CASE WHEN $1::jsonb->>'refus' = 'true' THEN jsonb_build_object('erreur', 'Beszel refuse la lecture. Recommence avec ton mot de passe')\n  WHEN $1::jsonb->>'muet' = 'true' THEN jsonb_build_object('erreur', 'Beszel ne répond pas. Réessaie dans un instant')\n  ELSE jp_beszel($1::jsonb, true) END AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Garde",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Garde": {
+      "main": [
+        [
+          {
+            "node": "Retirer ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retirer ?": {
+      "main": [
+        [
+          {
+            "node": "Oublier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Essayer Beszel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Essayer Beszel": {
+      "main": [
+        [
+          {
+            "node": "Compte",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compte": {
+      "main": [
+        [
+          {
+            "node": "Mesures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mesures": {
+      "main": [
+        [
+          {
+            "node": "Lire Beszel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire Beszel": {
+      "main": [
+        [
+          {
+            "node": "Trier Beszel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier Beszel": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer Beszel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "executionTimeout": 45
+  }
+}

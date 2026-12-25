@@ -1,0 +1,348 @@
+# Entree privee de Infra Room, atteinte seulement par Tailscale (tailscale serve vers 127.0.0.1).
+# @HOTE@ est remplace a l'installation par l'adresse privee de Spark. Rien d'autre n'est servi ici.
+# Le https est tenu par Tailscale, qui passe ensuite la demande a Caddy sur la machine meme.
+(coffre_infra_room) {
+	rewrite * /api/v1/credentials/{args[0]}
+	reverse_proxy n8n:5678 {
+		method PATCH
+		# Cle interne limitee a « modifier un identifiant », posee a l'installation.
+		header_up X-N8N-API-KEY {file./etc/caddy/coffre/infra-room}
+		header_up Content-Type application/json
+		header_up -Authorization
+		header_up -Cookie
+		@tout status 1xx 2xx 3xx 4xx 5xx
+		handle_response @tout {
+			respond "" {rp.status_code}
+		}
+	}
+}
+
+# La Freebox de la maison, en https, verifiee avec les certificats racine publics de Free.
+(freebox_infra_room) {
+	header Cache-Control "no-store"
+	reverse_proxy https://mafreebox.freebox.fr {
+		header_up Host mafreebox.freebox.fr
+		header_up Content-Type application/json
+		header_up -Authorization
+		header_up -Cookie
+		header_up -Origin
+		header_up -Referer
+		header_up -X-Forwarded-For
+		header_up -X-Forwarded-Host
+		header_up -X-Forwarded-Proto
+		header_down -Set-Cookie
+		transport http {
+			dial_timeout 4s
+			response_header_timeout 10s
+			tls_server_name mafreebox.freebox.fr
+			tls_trust_pool file /etc/caddy/freebox-racines.pem
+		}
+	}
+}
+
+# Le hub Beszel, sur le reseau interne. Seules les adresses ecrites plus bas y menent : son interface complete n'est pas servie.
+(mesure_infra_room) {
+	header Cache-Control "no-store"
+	request_body {
+		max_size 4KB
+	}
+	reverse_proxy beszel:8090 {
+		header_up -Cookie
+		header_up -CF-Connecting-IP
+		header_up X-Real-IP {client_ip}
+		transport http {
+			dial_timeout 4s
+		}
+	}
+}
+
+http://@HOTE@ {
+	import maintenance
+	import securite
+	header >X-Frame-Options "DENY"
+	# Le navigateur retient qu'il ne doit plus jamais ouvrir cette adresse en http.
+	header >Strict-Transport-Security "max-age=31536000"
+	header >Referrer-Policy "no-referrer"
+	header >Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	# Un autre site ouvert dans le navigateur ne peut ni lire ni modifier la carte.
+	@ailleurs {
+		header Origin *
+		not header Origin https://@HOTE@
+	}
+	@api path /webhook/infra-room/etat /webhook/infra-room/scan /webhook/infra-room/ecrire /webhook/infra-room/relier /webhook/infra-room/relier-cloudflare /webhook/infra-room/relier-ovh /webhook/infra-room/relier-box /webhook/infra-room/relier-coolify /webhook/infra-room/relier-beszel
+	handle @ailleurs {
+		error 403
+	}
+	# Sans https, rien n'est servi : ni la carte, ni le coffre.
+	@clair not header X-Forwarded-Proto https
+	handle @clair {
+		error 403
+	}
+	handle @api {
+		# Les workflows n'acceptent que ce nom d'hote : un appel venu du tunnel en porte un autre.
+		reverse_proxy n8n:5678 {
+			header_up Host infra-room.prive
+			header_up X-Forwarded-Proto https
+		}
+	}
+	# Le coffre : une cle va droit dans n8n, sans passer par un workflow, qui en garderait une copie en clair.
+	# Le corps est ecrit ici et la forme de la cle est imposee : l'appelant ne choisit ni la destination ni les droits.
+	# La cle voyage dans Authorization, que Caddy masque dans ses journaux.
+	@ranger {
+		method PUT
+		path /coffre/tailscale
+		header_regexp cle Authorization "^Infra ([A-Za-z0-9]{6,80})\.(tskey-client-[A-Za-z0-9-]{8,200})$"
+	}
+	@vider {
+		method DELETE
+		path /coffre/tailscale
+	}
+	handle @ranger {
+		request_body {
+			set `\{"name":"Infra Room - Tailscale","type":"oAuth2Api","isPartialData":false,"data":\{"grantType":"clientCredentials","accessTokenUrl":"https://api.tailscale.com/api/v2/oauth/token","clientId":"{re.cle.1}","clientSecret":"{re.cle.2}","scope":"devices:core:read","authentication":"body","allowedHttpRequestDomains":"domains","allowedDomains":"api.tailscale.com"\}\}`
+		}
+		import coffre_infra_room @TAILSCALE@
+	}
+	handle @vider {
+		request_body {
+			set `\{"name":"Infra Room - Tailscale","type":"oAuth2Api","isPartialData":false,"data":\{"grantType":"clientCredentials","accessTokenUrl":"https://api.tailscale.com/api/v2/oauth/token","clientId":"vide","clientSecret":"vide","scope":"devices:core:read","authentication":"body","allowedHttpRequestDomains":"domains","allowedDomains":"api.tailscale.com"\}\}`
+		}
+		import coffre_infra_room @TAILSCALE@
+	}
+	# Cloudflare : une cle d'API limitee, jamais la cle globale du compte (cfk_), qui peut tout faire.
+	@rangerCf {
+		method PUT
+		path /coffre/cloudflare
+		header_regexp cf Authorization "^Infra ([A-Za-z0-9_-]{40,120})$"
+		not header_regexp Authorization "^Infra cfk_"
+	}
+	@viderCf {
+		method DELETE
+		path /coffre/cloudflare
+	}
+	handle @rangerCf {
+		request_body {
+			set `\{"name":"Infra Room - Cloudflare","type":"httpBearerAuth","isPartialData":false,"data":\{"token":"{re.cf.1}","allowedHttpRequestDomains":"domains","allowedDomains":"api.cloudflare.com"\}\}`
+		}
+		import coffre_infra_room @CLOUDFLARE@
+	}
+	handle @viderCf {
+		request_body {
+			set `\{"name":"Infra Room - Cloudflare","type":"httpBearerAuth","isPartialData":false,"data":\{"token":"vide","allowedHttpRequestDomains":"domains","allowedDomains":"api.cloudflare.com"\}\}`
+		}
+		import coffre_infra_room @CLOUDFLARE@
+	}
+	# OVH : une cle limitee a « GET /domain ». OVH exige une signature : n8n la calcule en lisant le coffre.
+	# Les trois valeurs vont dans le champ que n8n masque a l'ecran ; la formule, a part, ne contient aucun secret.
+	@rangerOvh {
+		method PUT
+		path /coffre/ovh
+		header_regexp ovh Authorization "^Infra ([A-Za-z0-9]{10,40})\.([A-Za-z0-9]{20,64})\.([A-Za-z0-9]{20,64})$"
+	}
+	@viderOvh {
+		method DELETE
+		path /coffre/ovh
+	}
+	handle @rangerOvh {
+		request_body {
+			set `\{"name":"Infra Room - OVH","type":"httpTemplatedCustomAuth","isPartialData":false,"data":\{"template":"=\{\{ (() => \{ const p = $self.placeholderValues, v = typeof p === 'string' ? JSON.parse(p) : p, t = Math.floor(Date.now() / 1000); return JSON.stringify(\{ headers: \{ 'X-Ovh-Application': v.ak, 'X-Ovh-Consumer': v.ck, 'X-Ovh-Timestamp': String(t), 'X-Ovh-Signature': '$1$' + (v.as + '+' + v.ck + '+GET+https://eu.api.ovh.com/v1/domain++' + t).hash('sha1') \} \}); \})() \}\}","placeholderValues":"\{\"ak\":\"{re.ovh.1}\",\"as\":\"{re.ovh.2}\",\"ck\":\"{re.ovh.3}\"\}","allowedHttpRequestDomains":"domains","allowedDomains":"eu.api.ovh.com"\}\}`
+		}
+		import coffre_infra_room @OVH@
+	}
+	handle @viderOvh {
+		request_body {
+			set `\{"name":"Infra Room - OVH","type":"httpTemplatedCustomAuth","isPartialData":false,"data":\{"template":"=\{\{ (() => \{ const p = $self.placeholderValues, v = typeof p === 'string' ? JSON.parse(p) : p, t = Math.floor(Date.now() / 1000); return JSON.stringify(\{ headers: \{ 'X-Ovh-Application': v.ak, 'X-Ovh-Consumer': v.ck, 'X-Ovh-Timestamp': String(t), 'X-Ovh-Signature': '$1$' + (v.as + '+' + v.ck + '+GET+https://eu.api.ovh.com/v1/domain++' + t).hash('sha1') \} \}); \})() \}\}","placeholderValues":"\{\"ak\":\"vide\",\"as\":\"vide\",\"ck\":\"vide\"\}","allowedHttpRequestDomains":"domains","allowedDomains":"eu.api.ovh.com"\}\}`
+		}
+		import coffre_infra_room @OVH@
+	}
+	# Coolify : la cle est liee a l'adresse Tailscale du serveur (100.64 a 100.127) ; n8n refuse de l'envoyer ailleurs.
+	@rangerCoolify {
+		method PUT
+		path /coffre/coolify
+		header_regexp cool Authorization "^Infra (100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3})\.([0-9]{1,10}\|[A-Za-z0-9]{40,80})$"
+	}
+	@viderCoolify {
+		method DELETE
+		path /coffre/coolify
+	}
+	handle @rangerCoolify {
+		request_body {
+			set `\{"name":"Infra Room - Coolify","type":"httpBearerAuth","isPartialData":false,"data":\{"token":"{re.cool.2}","allowedHttpRequestDomains":"domains","allowedDomains":"{re.cool.1}"\}\}`
+		}
+		import coffre_infra_room @COOLIFY@
+	}
+	handle @viderCoolify {
+		request_body {
+			set `\{"name":"Infra Room - Coolify","type":"httpBearerAuth","isPartialData":false,"data":\{"token":"vide","allowedHttpRequestDomains":"domains","allowedDomains":"vide.invalid"\}\}`
+		}
+		import coffre_infra_room @COOLIFY@
+	}
+	# Beszel. Les machines y deposent leurs mesures (elles appellent, personne ne les appelle).
+	@agents {
+		method GET
+		path /api/beszel/agent-connect
+	}
+	handle @agents {
+		# Le code d'inscription voyage dans X-Token : cette route ne s'ecrit pas dans le journal.
+		log_skip
+		import mesure_infra_room
+	}
+	# Mise en route, depuis l'ecran : la personne choisit son mot de passe, qui va droit a Beszel et n'est garde nulle part ici.
+	@mPret {
+		method GET
+		path /mesure/pret
+	}
+	handle @mPret {
+		rewrite * /api/beszel/first-run?
+		import mesure_infra_room
+	}
+	@mCompte {
+		method POST
+		path /mesure/compte
+	}
+	handle @mCompte {
+		rewrite * /api/beszel/create-user?
+		import mesure_infra_room
+	}
+	@mCles {
+		method POST
+		path /mesure/cles
+	}
+	handle @mCles {
+		rewrite * /api/collections/_superusers/auth-with-password?
+		import mesure_infra_room
+	}
+	@mEntrer {
+		method POST
+		path /mesure/entrer
+	}
+	handle @mEntrer {
+		rewrite * /api/collections/users/auth-with-password?
+		import mesure_infra_room
+	}
+	@mLecteur {
+		method POST
+		path /mesure/lecteur
+	}
+	handle @mLecteur {
+		rewrite * /api/collections/users/records?
+		import mesure_infra_room
+	}
+	@mJeton {
+		method POST
+		path_regexp mJeton ^/mesure/jeton/([a-z0-9]{15})$
+	}
+	handle @mJeton {
+		rewrite * /api/collections/users/impersonate/{re.mJeton.1}?
+		import mesure_infra_room
+	}
+	@mCode {
+		method POST
+		path /mesure/code
+	}
+	handle @mCode {
+		rewrite * /api/beszel/universal-token?
+		import mesure_infra_room
+	}
+	@mInfo {
+		method GET
+		path /mesure/info
+	}
+	handle @mInfo {
+		rewrite * /api/beszel/info?
+		import mesure_infra_room
+	}
+	@mMachines {
+		method GET
+		path /mesure/machine
+	}
+	handle @mMachines {
+		rewrite * /api/collections/systems/records?perPage=200&fields=id,host
+		import mesure_infra_room
+	}
+	@mMachine {
+		method POST
+		path /mesure/machine
+	}
+	handle @mMachine {
+		rewrite * /api/collections/systems/records?
+		import mesure_infra_room
+	}
+	# Le jeton de lecture d'Infra Room, range comme les autres cles ; n8n ne l'envoie qu'a Beszel.
+	@rangerBeszel {
+		method PUT
+		path /coffre/beszel
+		header_regexp bes Authorization "^Infra (eyJ[A-Za-z0-9_-]{10,200}\.[A-Za-z0-9_-]{20,400}\.[A-Za-z0-9_-]{20,120})$"
+	}
+	@viderBeszel {
+		method DELETE
+		path /coffre/beszel
+	}
+	handle @rangerBeszel {
+		request_body {
+			set `\{"name":"Infra Room - Beszel","type":"httpBearerAuth","isPartialData":false,"data":\{"token":"{re.bes.1}","allowedHttpRequestDomains":"domains","allowedDomains":"beszel"\}\}`
+		}
+		import coffre_infra_room @BESZEL@
+	}
+	handle @viderBeszel {
+		request_body {
+			set `\{"name":"Infra Room - Beszel","type":"httpBearerAuth","isPartialData":false,"data":\{"token":"vide","allowedHttpRequestDomains":"domains","allowedDomains":"beszel"\}\}`
+		}
+		import coffre_infra_room @BESZEL@
+	}
+	# Freebox : la demande part vers la box, jamais ailleurs, avec un contenu ecrit ici. La personne accepte sur la box.
+	# La cle revient au navigateur, qui la range aussitot dans le coffre : elle ne passe pas par un workflow.
+	@demanderBox {
+		method POST
+		path /coffre/box/demande
+	}
+	@suivreBox {
+		method GET
+		path_regexp suivi ^/coffre/box/demande/([0-9]{1,9})$
+	}
+	handle @demanderBox {
+		request_body {
+			set `\{"app_id":"fr.infra-room","app_name":"Infra Room","app_version":"1","device_name":"Spark"\}`
+		}
+		rewrite * /api/v8/login/authorize/?
+		import freebox_infra_room
+	}
+	handle @suivreBox {
+		rewrite * /api/v8/login/authorize/{re.suivi.1}?
+		import freebox_infra_room
+	}
+	@rangerBox {
+		method PUT
+		path /coffre/box
+		header_regexp cle Authorization "^Infra ([A-Za-z0-9+/]{40,200}={0,2})$"
+	}
+	@viderBox {
+		method DELETE
+		path /coffre/box
+	}
+	handle @rangerBox {
+		request_body {
+			set `\{"name":"Infra Room - Freebox","type":"crypto","isPartialData":false,"data":\{"hmacSecret":"{re.cle.1}"\}\}`
+		}
+		import coffre_infra_room @FREEBOX@
+	}
+	handle @viderBox {
+		request_body {
+			set `\{"name":"Infra Room - Freebox","type":"crypto","isPartialData":false,"data":\{"hmacSecret":"vide"\}\}`
+		}
+		import coffre_infra_room @FREEBOX@
+	}
+	handle /infra-room/* {
+		header >Cache-Control "no-cache"
+		# Hors de /srv/apps, que sert l'hote public.
+		root * /etc/caddy/prive
+		file_server
+	}
+	@racine path / /infra-room
+	handle @racine {
+		redir * /infra-room/ 302
+	}
+	handle {
+		error 404
+	}
+}

@@ -1,0 +1,329 @@
+{
+  "name": "Infra Room - relier Cloudflare",
+  "nodes": [
+    {
+      "id": "jp0",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "infra-room/relier-cloudflare",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "infra-room-relier-cloudflare"
+    },
+    {
+      "id": "jp1",
+      "name": "Garde",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Seule l'entree privee de Caddy presente ce nom ; un appel venu d'Internet en porte un autre.\nconst j = $input.first().json, h = j.headers;\nif (h && h.host !== 'infra-room.prive') throw new Error('appel refuse');\nreturn [{ json: { retirer: (j.body || {}).retirer === true } }];"
+      }
+    },
+    {
+      "id": "jp2",
+      "name": "Retirer ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.retirer }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "jp20",
+      "name": "Oublier",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        -200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_delier('Cloudflare') AS etat",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "jp4",
+      "name": "Pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [1, 2, 3, 4].map(p => ({ json: { url: `https://api.cloudflare.com/client/v4/zones?per_page=50&page=${p}&order=name` } }));"
+      }
+    },
+    {
+      "id": "jp5",
+      "name": "Lire les domaines",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@CLOUDFLARE@",
+          "name": "Infra Room - Cloudflare"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp6",
+      "name": "Trier zones",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Une cle fausse, un droit absent et une panne ne se disent pas pareil : seule une vraie reponse de Cloudflare compte comme un refus.\nconst r = $input.all().map(i => i.json), corps = x => (x.body && typeof x.body === 'object' ? x.body : {});\nconst refus = r.some(x => [400, 401, 403].includes(Number(x.statusCode)) && corps(x).success === false);\nconst bon = !refus && r.length === 4 && r.every(x => Number(x.statusCode) === 200 && corps(x).success === true && Array.isArray(corps(x).result));\nconst vues = new Set(), zones = [];\nif (bon) for (const x of r) for (const z of corps(x).result) {\n  const nom = String(z.name || '').toLowerCase();\n  if (/^[0-9a-f]{32}$/.test(z.id) && /^[^\\s<>\"'\\/]{3,80}$/.test(nom) && !vues.has(nom)) { vues.add(nom); zones.push({ id: z.id, nom, bureau: String(z.original_registrar || '').replace(/[^\\p{L}\\p{N} ().,&_-]/gu, '').slice(0, 60) }); }\n}\nconst total = bon ? Number((corps(r[0]).result_info || {}).total_count) : 0;\nconst etat = refus ? 'refus' : bon ? 'bon' : 'muet', complet = bon && total === zones.length;\n// Sans domaine a lire, l'appel suivant demande seulement si la cle est active.\nreturn zones.length ? zones.map(z => ({ json: { etat, complet, ...z, url: `https://api.cloudflare.com/client/v4/zones/${z.id}/dns_records?per_page=500` } })) : [{ json: { etat, complet, url: 'https://api.cloudflare.com/client/v4/user/tokens/verify' } }];"
+      }
+    },
+    {
+      "id": "jp7",
+      "name": "Lire les adresses",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@CLOUDFLARE@",
+          "name": "Infra Room - Cloudflare"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp8",
+      "name": "Trier Cloudflare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const z = $('Trier zones').all().map(i => i.json), r = $input.all().map(i => i.json), etat = z[0].etat;\nif (z.length !== r.length) throw new Error('reponses manquantes');\nconst CHEZ = [[/\\.cfargotunnel\\.com$/, 'Tunnel Cloudflare'], [/\\.pages\\.dev$/, 'Cloudflare Pages'], [/\\.workers\\.dev$/, 'Cloudflare Workers'], [/\\.vercel(-dns(-\\d+)?)?\\.(com|app)$|^76\\.76\\.21\\.\\d+$/, 'Vercel'], [/\\.netlify\\.(app|com)$/, 'Netlify'], [/\\.github\\.io$/, 'GitHub Pages'], [/^213\\.186\\.33\\.5$/, 'OVH : attente ou redirection']];\nconst chez = v => { const c = String(v || '').toLowerCase().replace(/\\.$/, ''), t = CHEZ.find(x => x[0].test(c)); return t ? t[1] : c.replace(/[^\\p{L}\\p{N}.:_-]/gu, '').slice(0, 40); };\nconst pluriel = n => `${n} sous-domaine${n > 1 ? 's' : ''}`;\n// Vers quoi pointe un domaine : son adresse nue, sinon www, sinon la destination la plus frequente de ses sous-domaines.\nconst cible = (nom, l) => {\n  const a = l.filter(x => x && ['A', 'AAAA', 'CNAME'].includes(x.type) && x.content), de = n => a.find(x => String(x.name).toLowerCase() === n);\n  const p = de(nom) || de('www.' + nom); if (p) return chez(p.content);\n  const c = {}; a.filter(x => !/(^|\\.)_/.test(String(x.name))).forEach(x => { const k = chez(x.content); c[k] = (c[k] || 0) + 1; });\n  const m = Object.entries(c).sort((x, y) => y[1] - x[1])[0]; return m ? `${m[0]} (${pluriel(m[1])})` : '';\n};\nconst lu = x => Number(x.statusCode) === 200 && x.body && x.body.success === true;\nlet d;\nif (etat === 'refus') d = { refus: true, active: lu(r[0]) };\nelse if (etat !== 'bon') d = { muet: true };\nelse if (!z[0].id) d = { domaines: [], complet: false, vide: true };\nelse if (r.every(x => [401, 403].includes(Number(x.statusCode)))) d = { refus: true, dns: true };\nelse d = { complet: z[0].complet, domaines: z.map((x, i) => ({ nom: x.nom, bureau: x.bureau, cible: lu(r[i]) && Array.isArray(r[i].body.result) ? cible(x.nom, r[i].body.result) : null })) };\nreturn [{ json: { releve: JSON.stringify(d) } }];"
+      }
+    },
+    {
+      "id": "jp9",
+      "name": "Enregistrer Cloudflare",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT CASE WHEN $1::jsonb->>'dns' = 'true' THEN jsonb_build_object('erreur', 'Il manque à cette clé le droit « DNS Read »')\n  WHEN $1::jsonb->>'active' = 'true' THEN jsonb_build_object('erreur', 'Il manque à cette clé le droit « Zone Read »')\n  WHEN $1::jsonb->>'refus' = 'true' THEN jsonb_build_object('erreur', 'Cloudflare refuse cette clé. Vérifie-la')\n  WHEN $1::jsonb->>'muet' = 'true' THEN jsonb_build_object('erreur', 'Cloudflare ne répond pas. Réessaie dans un instant')\n  WHEN $1::jsonb->'domaines' = '[]' THEN jsonb_build_object('erreur', 'Cloudflare ne montre aucun domaine avec cette clé')\n  ELSE jp_cloudflare($1::jsonb, true) END AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Garde",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Garde": {
+      "main": [
+        [
+          {
+            "node": "Retirer ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retirer ?": {
+      "main": [
+        [
+          {
+            "node": "Oublier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pages": {
+      "main": [
+        [
+          {
+            "node": "Lire les domaines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire les domaines": {
+      "main": [
+        [
+          {
+            "node": "Trier zones",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier zones": {
+      "main": [
+        [
+          {
+            "node": "Lire les adresses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire les adresses": {
+      "main": [
+        [
+          {
+            "node": "Trier Cloudflare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier Cloudflare": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer Cloudflare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "executionTimeout": 45
+  }
+}

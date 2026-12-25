@@ -1,0 +1,234 @@
+{
+  "name": "Infra Room - relier Tailscale",
+  "nodes": [
+    {
+      "id": "jp0",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "infra-room/relier",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "infra-room-relier"
+    },
+    {
+      "id": "jp1",
+      "name": "Garde",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Seule l'entree privee de Caddy presente ce nom ; un appel venu d'Internet en porte un autre.\nconst j = $input.first().json, h = j.headers;\nif (h && h.host !== 'infra-room.prive') throw new Error('appel refuse');\nconst b = j.body || {};\nif (b.service !== 'Tailscale') throw new Error('connexion inconnue');\nreturn [{ json: { retirer: b.retirer === true } }];"
+      }
+    },
+    {
+      "id": "jp2",
+      "name": "Retirer ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.retirer }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "jp8",
+      "name": "Oublier",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        -200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_delier('Tailscale') AS etat",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "jp4",
+      "name": "Lire Tailscale",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.tailscale.com/api/v2/tailnet/-/devices?fields=all",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "oAuth2Api": {
+          "id": "@TAILSCALE@",
+          "name": "Infra Room - Tailscale"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp5",
+      "name": "Trier Tailscale",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const OS = { macos: 'macOS', linux: 'Linux', windows: 'Windows', ios: 'iOS', android: 'Android' };\nconst propre = (t, n) => String(t || '').replace(/[^\\p{L}\\p{N} ().,_-]/gu, '').slice(0, n);\n// Adresses publiques vues par Tailscale : elles servent a savoir si un serveur est ailleurs, et chez qui. Elles ne sont pas gardees.\nconst publiques = a => (((a.clientConnectivity || {}).endpoints) || []).map(x => String(x).match(/^(\\d+\\.\\d+\\.\\d+\\.\\d+):/)).filter(Boolean).map(x => x[1]).filter(x => !/^(0|10|127|169\\.254|192\\.168|172\\.(1[6-9]|2\\d|3[01])|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7]))\\./.test(x));\n// Le nom affiche est celui regle sur l'ordinateur (hostname) quand il s'agit du meme nom que dans Tailscale ; sinon le nom Tailscale. Meme regle pour toutes les machines.\nconst lettres = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');\nconst vraiNom = a => { const t = String(a.name || a.hostname || '').split('.')[0], h = String(a.hostname || '').replace(/\\.(local|home|lan)$/i, ''); return h && lettres(h) === lettres(t) ? h : t; };\nconst etiquetee = a => Array.isArray(a.tags) && a.tags.length > 0;\n// Seulement les machines du parc : ni celles qu'un tiers partage, ni celles qui attendent une approbation.\nconst appareils = l => { const parc = (Array.isArray(l) ? l : []).filter(a => a && !a.isExternal && a.authorized !== false), ici = new Set(parc.filter(a => !etiquetee(a) && !/linux/i.test(a.os)).flatMap(publiques));\n  const seule = a => publiques(a).every(x => !parc.some(b => b !== a && publiques(b).includes(x)));\n  return parc.map(a => {\n  // Une machine etiquetee n'est a aucune personne : c'est un serveur. Distant : il ne partage son adresse publique avec aucun appareil.\n  // Sans etiquette, une machine Linux seule derriere son adresse est sans doute un serveur loue : l'annuaire le confirme ensuite (chezQui).\n  const p = publiques(a), serveur = etiquetee(a), linux = /linux/i.test(a.os), lieu = !p.length ? serveur ? {} : { distant: false } : serveur ? ici.size ? { distant: !p.some(x => ici.has(x)) } : {} : { distant: linux && ici.size > 0 && seule(a) };\n  const t = new Date(a.lastSeen || NaN);\n  return { publique: p[0] || '', ref: String(a.nodeId || a.id || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 40), nom: propre(vraiNom(a), 60),\n    os: OS[String(a.os || '').toLowerCase()] || propre(a.os, 20), ip: (Array.isArray(a.addresses) ? a.addresses : []).find(x => /^[0-9.]{7,15}$/.test(x)) || '',\n    enLigne: a.connectedToControl === true, serveur, ...lieu, ...(isNaN(t) ? {} : { vu: t.toISOString() }) };\n}).filter(a => a.ref && a.nom); };\nlet c = Number($json.statusCode) || 0;\nif (!c && $json.error && $json.error.code === 'EAUTH') c = 401; // cle revoquee : refusee au renouvellement du jeton\n// Sans jeton, n8n rend « OperationalError » sans dire pourquoi : si Tailscale repond, c'est la cle qu'il refuse. Toute autre erreur est une panne.\nif (!c && $json.error && $json.error.name === 'OperationalError') {\n  try { const t = await this.helpers.httpRequest({ method: 'POST', url: 'https://api.tailscale.com/api/v2/oauth/token', timeout: 6000, returnFullResponse: true, ignoreHttpStatusErrors: true }); if (t.statusCode === 401) c = 401; } catch (e) {}\n}\nconst l = c === 200 ? appareils($json.body && $json.body.devices) : [];\n// Chez qui est loue un serveur distant : l'annuaire public d'Internet dit a quelle entreprise appartient son adresse. Aucune liste ici.\n// Seule cette adresse est demandee, et elle n'est pas gardee. Pour une machine sans etiquette, celle de la maison l'est aussi, afin de comparer.\nconst texte = async n => { const r = await this.helpers.httpRequest({ url: `https://cloudflare-dns.com/dns-query?name=${n}&type=TXT`, headers: { accept: 'application/dns-json' }, json: true, timeout: 4000 }), d = typeof r === 'string' ? JSON.parse(r) : r; return String(((d.Answer || []).find(x => x.type === 16) || {}).data || '').replace(/\"/g, ''); };\nconst chezQui = async ip => {\n  const as = (await texte(ip.split('.').reverse().join('.') + '.origin.asn.cymru.com')).match(/^(\\d{1,10})\\b/); if (!as) return null;\n  let n = (await texte(`AS${as[1]}.asn.cymru.com`)).split('|').pop().trim().replace(/, [A-Z]{2}$/, ''); const i = n.indexOf(' - '); if (i > 0) n = n.slice(i + 3);\n  const forme = /[,.]?\\s+(inc|llc|ltd|limited|gmbh|sas|sasu|sarl|s\\.?a\\.?s?|ag|bv|b\\.v|se|corp|corporation|co|oy|ab|srl|spa|plc|kg)\\.?$/i; // « OVH SAS » s'ecrit OVH\n  return { as: as[1], nom: propre(n.replace(forme, '').replace(forme, ''), 40).trim() };\n};\nconst doute = l.some(a => a.distant && !a.serveur), chez = new Map();\nconst demander = [...new Set(l.filter(a => a.publique && (a.distant || (doute && a.os !== 'Linux'))).sort((a, b) => !!b.distant - !!a.distant).map(a => a.publique))].slice(0, 15);\nawait Promise.all(demander.map(async ip => { try { chez.set(ip, await chezQui(ip)); } catch (e) {} }));\nconst maison = new Set(l.filter(a => !a.distant && a.os !== 'Linux' && chez.get(a.publique)).map(a => chez.get(a.publique).as));\nl.filter(a => a.distant).forEach(a => {\n  const h = chez.get(a.publique); if (h && h.nom) a.hebergeur = h.nom;\n  if (!a.serveur && (!h || maison.has(h.as))) { a.distant = false; delete a.hebergeur; } // meme operateur que la maison, ou inconnu : rien ne dit que c'est un serveur loue\n});\nl.forEach(a => { delete a.publique; });\nreturn [{ json: { releve: JSON.stringify(c === 401 || c === 403 ? { refus: true, code: c } : c === 200 ? { appareils: l } : { muet: true }) } }];"
+      }
+    },
+    {
+      "id": "jp6",
+      "name": "Enregistrer",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT CASE WHEN $1::jsonb->>'code' = '403' THEN jsonb_build_object('erreur', 'Il manque à cette clé le droit de lire tes machines')\n  WHEN $1::jsonb->>'refus' = 'true' THEN jsonb_build_object('erreur', 'Tailscale refuse cette clé. Vérifie les deux valeurs')\n  WHEN $1::jsonb->>'muet' = 'true' THEN jsonb_build_object('erreur', 'Tailscale ne répond pas. Réessaie dans un instant')\n  WHEN $1::jsonb->'appareils' = '[]' THEN jsonb_build_object('erreur', 'Tailscale ne montre aucune machine avec cette clé')\n  ELSE jp_tailscale($1::jsonb, true) END AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Garde",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Garde": {
+      "main": [
+        [
+          {
+            "node": "Retirer ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retirer ?": {
+      "main": [
+        [
+          {
+            "node": "Oublier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Lire Tailscale",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire Tailscale": {
+      "main": [
+        [
+          {
+            "node": "Trier Tailscale",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier Tailscale": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "executionTimeout": 45
+  }
+}

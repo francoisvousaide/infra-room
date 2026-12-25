@@ -1,0 +1,194 @@
+{
+  "name": "Infra Room - registre des domaines",
+  "nodes": [
+    {
+      "id": "jp0",
+      "name": "Toutes les 5 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "jp1",
+      "name": "A verifier",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT nom FROM jp_domaine WHERE absent_le IS NULL AND (registre_le IS NULL OR registre_le < now() - interval '1 day') ORDER BY registre_le NULLS FIRST LIMIT 20",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RO@",
+          "name": "spark-app-ro"
+        }
+      }
+    },
+    {
+      "id": "jp2",
+      "name": "Registres",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// L'annuaire officiel (IANA) dit quel registre tient chaque extension. Certaines, comme .eu, n'y sont pas.\nlet s = [];\ntry { const a = await this.helpers.httpRequest({ url: 'https://data.iana.org/rdap/dns.json', json: true, timeout: 8000 }); s = a.services || []; } catch (e) { return []; }\nreturn $input.all().map(i => { const nom = i.json.nom, t = nom.split('.').pop(), l = s.find(x => x[0].includes(t)), b = l && l[1].find(u => /^https:\\/\\/[a-z0-9.-]+\\//i.test(u));\n  return { json: { nom, url: b && /^[a-z0-9.-]+$/.test(nom) ? `${b.replace(/\\/?$/, '/')}domain/${nom}` : 'https://data.iana.org/rdap/' } }; });"
+      }
+    },
+    {
+      "id": "jp3",
+      "name": "Lire le registre",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 8000,
+          "batching": {
+            "batch": {
+              "batchSize": 4,
+              "batchInterval": 1000
+            }
+          },
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp4",
+      "name": "Trier",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const q = $('Registres').all().map(i => i.json), r = $input.all().map(i => i.json);\nif (q.length !== r.length) throw new Error('reponses manquantes');\nconst l = q.map((x, i) => {\n  try { // une fiche anormale ne bloque pas les autres\n  const f = (Number(r[i].statusCode) === 200 && JSON.parse(r[i].data ?? r[i].body)) || {};\n  const e = (Array.isArray(f.events) ? f.events : []).find(v => v && v.eventAction === 'expiration'), b = (Array.isArray(f.entities) ? f.entities : []).find(v => v && Array.isArray(v.roles) && v.roles.includes('registrar'));\n  const n = b && b.vcardArray && Array.isArray(b.vcardArray[1]) ? b.vcardArray[1].find(v => v && v[0] === 'fn') : null;\n  return { nom: x.nom, expire: /^20\\d\\d-\\d\\d-\\d\\d/.test(e?.eventDate || '') ? e.eventDate.slice(0, 10) : '', bureau: String(n ? n[3] : '').replace(/[^\\p{L}\\p{N} ().,&_-]/gu, '').slice(0, 60) };\n  } catch (e) { return { nom: x.nom, expire: '', bureau: '' }; }\n});\nreturn [{ json: { l: JSON.stringify(l) } }];"
+      }
+    },
+    {
+      "id": "jp5",
+      "name": "Enregistrer",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_registre($1::jsonb)",
+        "options": {
+          "queryReplacement": "={{ [$json.l] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Toutes les 5 minutes": {
+      "main": [
+        [
+          {
+            "node": "A verifier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A verifier": {
+      "main": [
+        [
+          {
+            "node": "Registres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registres": {
+      "main": [
+        [
+          {
+            "node": "Lire le registre",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire le registre": {
+      "main": [
+        [
+          {
+            "node": "Trier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  }
+}

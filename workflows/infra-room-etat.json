@@ -1,0 +1,87 @@
+{
+  "name": "Infra Room - lire la carte",
+  "nodes": [
+    {
+      "id": "jp0",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "infra-room/etat",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "infra-room-etat"
+    },
+    {
+      "id": "jp1",
+      "name": "Garde",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Seule l'entree privee de Caddy presente ce nom ; un appel venu d'Internet en porte un autre.\nconst j = $input.first().json, h = j.headers;\nif (h && h.host !== 'infra-room.prive') throw new Error('appel refuse');\nreturn [{ json: { ok: true } }];"
+      }
+    },
+    {
+      "id": "jp2",
+      "name": "Lire",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_etat() AS etat",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RO@",
+          "name": "spark-app-ro"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Garde",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Garde": {
+      "main": [
+        [
+          {
+            "node": "Lire",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  }
+}

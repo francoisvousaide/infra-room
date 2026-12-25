@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Infra Room</title>
+<meta name="apple-mobile-web-app-title" content="Infra Room">
+<meta name="theme-color" content="#0B1118">
+<link rel="apple-touch-icon" href="icone.png?v=64">
+<link rel="icon" type="image/png" href="icone.png?v=64">
+<meta name="referrer" content="no-referrer">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="style.css?v=64">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="eyebrow" id="surtitre">Spark</div>
+      <h1 id="nomParc">Infra Room</h1>
+      <p class="sub" id="sub"></p>
+    </div>
+    <div class="headright">
+      <button type="button" class="btn" id="btnAjout" data-act="ajouter">+ Ajouter</button>
+      <button type="button" class="btn" id="btnConn" data-act="connexions">Connexions</button>
+      <button type="button" class="btn" id="btnScan" data-act="scan">Scanner maintenant</button>
+      <nav aria-label="Vues">
+        <button type="button" data-tab="carte" aria-pressed="true">Carte</button>
+        <button type="button" data-tab="outils" aria-pressed="false">Outils</button>
+        <button type="button" data-tab="domaines" aria-pressed="false">Domaines</button>
+        <button type="button" data-tab="histo" aria-pressed="false">Historique</button>
+      </nav>
+    </div>
+  </header>
+  <main id="vue"></main>
+</div>
+<dialog id="fen" aria-labelledby="fenTitre"></dialog>
+<aside id="coin" aria-labelledby="coinTitre" hidden></aside>
+<div id="scanbar" hidden><span class="tourne" aria-hidden="true"></span><div aria-hidden="true"><b id="scanTexte" role="status"></b><small id="scanCompte"></small><ul id="scanListe" aria-hidden="true"></ul></div><button type="button" class="ouvrir" data-act="passer">Tout afficher</button></div>
+<div id="toast" popover="manual" role="status" aria-live="polite"></div>
+<script src="app.js?v=64"></script>
+</body>
+</html>

@@ -1,0 +1,2032 @@
+{
+  "name": "Infra Room - scanner",
+  "nodes": [
+    {
+      "id": "jp0",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "infra-room/scan",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "infra-room-scan"
+    },
+    {
+      "id": "jp9",
+      "name": "Toutes les 5 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "jp1",
+      "name": "Sondes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Seule l'entree privee de Caddy presente ce nom ; un appel venu d'Internet en porte un autre.\nconst j = $input.first().json, h = j.headers;\nif (h && h.host !== 'infra-room.prive') throw new Error('appel refuse');\n// Un item = une adresse a essayer. Aucune adresse propre a un lieu : la Freebox repond a son nom partout,\n// sinon on essaie les adresses habituelles des box.\nconst s = (quoi, url, plus = {}) => ({ json: { quoi, url, ...plus } });\nreturn [\n  // Ce qui est toujours la d'abord : chercher un programme absent (cloudflared sans tunnel) prend du temps et ferait rater les suivants.\n  s('liste', 'http://inventaire:8080/services.json'),\n  s('conteneur', 'http://n8n:5678/healthz/readiness', { nom: 'n8n', usage: 'Automatisation et données' }),\n  s('conteneur', 'http://caddy/', { nom: 'Caddy', usage: 'Réseau et supervision' }),\n  s('conteneur', 'http://beszel:8090/api/health', { nom: 'Beszel', usage: 'Réseau et supervision' }),\n  s('internet', 'https://one.one.one.one/cdn-cgi/trace'),\n  s('internet', 'https://www.wikipedia.org/'),\n  ...['192.168.1.1', '192.168.1.254', '192.168.0.1', '192.168.0.254'].map(ip => s('box', `http://${ip}/`, { ip })),\n  s('freebox', 'http://mafreebox.freebox.fr/api_version'),\n  s('conteneur', 'http://cloudflared:2000/ready', { nom: 'cloudflared', usage: 'Réseau et supervision' }),\n  s('tunnel', 'http://cloudflared:2000/config'),\n];"
+      }
+    },
+    {
+      "id": "jp2",
+      "name": "Sonder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 4000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp3",
+      "name": "Trier",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Le node precedent rend un item par item d'entree, dans l'ordre.\nconst q = $('Sondes').all().map(i => i.json), r = $input.all().map(i => i.json);\nif (q.length !== r.length) throw new Error('reponses manquantes');\nconst code = i => Number(r[i].statusCode) || 0, vu = q.map((x, i) => ({ ...x, code: code(i), corps: r[i].data ?? r[i].body ?? '' }));\nconst internet = { ok: vu.some(x => x.quoi === 'internet' && x.code >= 200 && x.code < 400) };\nlet box = null;\nconst f = vu.find(x => x.quoi === 'freebox' && x.code === 200);\nif (f) {\n  let b = {}; try { b = typeof f.corps === 'string' ? (JSON.parse(f.corps) || {}) : (f.corps || {}); } catch (e) {}\n  if (/^FreeboxServer/i.test(b.device_type || '')) {\n    const ip = vu.filter(x => x.quoi === 'box' && x.code > 0).map(x => x.ip);\n    box = { nom: 'Freebox', modele: String(b.box_model_name || b.device_name || '').replace(/[^\\p{L}\\p{N} ().,_-]/gu, '').slice(0, 60), reconnue: true, ip: ip.length === 1 ? ip[0] : '' };\n  }\n}\nif (!box) { const g = vu.find(x => x.quoi === 'box' && x.code > 0); if (g) box = { nom: 'Box', modele: '', reconnue: false, ip: g.ip }; }\nlet conteneurs = vu.filter(x => x.quoi === 'conteneur').map(x => ({ nom: x.nom, usage: x.usage, ok: x.nom === 'Caddy' ? x.code > 0 : x.code === 200 }));\nconteneurs.push({ nom: 'Postgres', usage: 'Automatisation et données', ok: true }); // la requete suivante passe par lui\n// La liste vient de l'inventaire de Spark : tout ce qui y tourne, connu ou non. Sans elle (ou sans n8n dedans), on s'en tient aux noms connus.\nlet liste = false, adresse = '';\ntry {\n  const g = vu.find(x => x.quoi === 'liste' && x.code === 200), inv = typeof g.corps === 'string' ? JSON.parse(g.corps) : g.corps, l = [...new Set(inv.services.map(x => String(x).toLowerCase()).filter(x => /^[a-z0-9][a-z0-9_-]{0,39}$/.test(x)))].slice(0, 60);\n  if (l.includes('n8n')) {\n    liste = true; adresse = /^[a-z0-9][a-z0-9-]{0,59}$/.test(inv.adresse || '') ? inv.adresse : '';\n    conteneurs = l.map(x => conteneurs.find(c => c.nom.toLowerCase() === x) || { nom: x[0].toUpperCase() + x.slice(1).replace(/[_-]/g, ' '), usage: ['inventaire', 'tailscale'].includes(x) ? 'Réseau et supervision' : '', ok: true });\n  }\n} catch (e) {}\n// Les adresses que le tunnel amene ici : seulement leurs noms. Coupe : null. Reponse illisible : rien, la base ne change pas.\nlet tunnel = (conteneurs.find(x => x.nom === 'cloudflared') || {}).ok ? undefined : null;\nconst g = vu.find(x => x.quoi === 'tunnel' && x.code === 200);\nif (g && tunnel !== null) try {\n  const l = (typeof g.corps === 'string' ? JSON.parse(g.corps) : g.corps).config.ingress;\n  if (Array.isArray(l)) tunnel = [...new Set(l.map(x => String((x && x.hostname) || '').toLowerCase()).filter(x => /^[a-z0-9*][a-z0-9.*_-]{2,99}$/.test(x)))].slice(0, 40);\n} catch (e) {}\nreturn [{ json: { releve: JSON.stringify({ internet, box, conteneurs, tunnel, liste, adresse }) } }];"
+      }
+    },
+    {
+      "id": "jp4",
+      "name": "Enregistrer",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_scan($1::jsonb) AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "jp5",
+      "name": "Tailscale relie ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ ['oui', 'refusee'].includes($json.etat.acces.Tailscale) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "jp6",
+      "name": "Lire Tailscale",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "url": "https://api.tailscale.com/api/v2/tailnet/-/devices?fields=all",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "oAuth2Api": {
+          "id": "@TAILSCALE@",
+          "name": "Infra Room - Tailscale"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp7",
+      "name": "Trier Tailscale",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const OS = { macos: 'macOS', linux: 'Linux', windows: 'Windows', ios: 'iOS', android: 'Android' };\nconst propre = (t, n) => String(t || '').replace(/[^\\p{L}\\p{N} ().,_-]/gu, '').slice(0, n);\n// Adresses publiques vues par Tailscale : elles servent a savoir si un serveur est ailleurs, et chez qui. Elles ne sont pas gardees.\nconst publiques = a => (((a.clientConnectivity || {}).endpoints) || []).map(x => String(x).match(/^(\\d+\\.\\d+\\.\\d+\\.\\d+):/)).filter(Boolean).map(x => x[1]).filter(x => !/^(0|10|127|169\\.254|192\\.168|172\\.(1[6-9]|2\\d|3[01])|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7]))\\./.test(x));\n// Le nom affiche est celui regle sur l'ordinateur (hostname) quand il s'agit du meme nom que dans Tailscale ; sinon le nom Tailscale. Meme regle pour toutes les machines.\nconst lettres = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');\nconst vraiNom = a => { const t = String(a.name || a.hostname || '').split('.')[0], h = String(a.hostname || '').replace(/\\.(local|home|lan)$/i, ''); return h && lettres(h) === lettres(t) ? h : t; };\nconst etiquetee = a => Array.isArray(a.tags) && a.tags.length > 0;\n// Seulement les machines du parc : ni celles qu'un tiers partage, ni celles qui attendent une approbation.\nconst appareils = l => { const parc = (Array.isArray(l) ? l : []).filter(a => a && !a.isExternal && a.authorized !== false), ici = new Set(parc.filter(a => !etiquetee(a) && !/linux/i.test(a.os)).flatMap(publiques));\n  const seule = a => publiques(a).every(x => !parc.some(b => b !== a && publiques(b).includes(x)));\n  return parc.map(a => {\n  // Une machine etiquetee n'est a aucune personne : c'est un serveur. Distant : il ne partage son adresse publique avec aucun appareil.\n  // Sans etiquette, une machine Linux seule derriere son adresse est sans doute un serveur loue : l'annuaire le confirme ensuite (chezQui).\n  const p = publiques(a), serveur = etiquetee(a), linux = /linux/i.test(a.os), lieu = !p.length ? serveur ? {} : { distant: false } : serveur ? ici.size ? { distant: !p.some(x => ici.has(x)) } : {} : { distant: linux && ici.size > 0 && seule(a) };\n  const t = new Date(a.lastSeen || NaN);\n  return { publique: p[0] || '', ref: String(a.nodeId || a.id || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 40), nom: propre(vraiNom(a), 60),\n    os: OS[String(a.os || '').toLowerCase()] || propre(a.os, 20), ip: (Array.isArray(a.addresses) ? a.addresses : []).find(x => /^[0-9.]{7,15}$/.test(x)) || '',\n    enLigne: a.connectedToControl === true, serveur, ...lieu, ...(isNaN(t) ? {} : { vu: t.toISOString() }) };\n}).filter(a => a.ref && a.nom); };\nlet c = Number($json.statusCode) || 0;\nif (!c && $json.error && $json.error.code === 'EAUTH') c = 401; // cle revoquee : refusee au renouvellement du jeton\n// Sans jeton, n8n rend « OperationalError » sans dire pourquoi : si Tailscale repond, c'est la cle qu'il refuse. Toute autre erreur est une panne.\nif (!c && $json.error && $json.error.name === 'OperationalError') {\n  try { const t = await this.helpers.httpRequest({ method: 'POST', url: 'https://api.tailscale.com/api/v2/oauth/token', timeout: 6000, returnFullResponse: true, ignoreHttpStatusErrors: true }); if (t.statusCode === 401) c = 401; } catch (e) {}\n}\nconst l = c === 200 ? appareils($json.body && $json.body.devices) : [];\n// Chez qui est loue un serveur distant : l'annuaire public d'Internet dit a quelle entreprise appartient son adresse. Aucune liste ici.\n// Seule cette adresse est demandee, et elle n'est pas gardee. Pour une machine sans etiquette, celle de la maison l'est aussi, afin de comparer.\nconst texte = async n => { const r = await this.helpers.httpRequest({ url: `https://cloudflare-dns.com/dns-query?name=${n}&type=TXT`, headers: { accept: 'application/dns-json' }, json: true, timeout: 4000 }), d = typeof r === 'string' ? JSON.parse(r) : r; return String(((d.Answer || []).find(x => x.type === 16) || {}).data || '').replace(/\"/g, ''); };\nconst chezQui = async ip => {\n  const as = (await texte(ip.split('.').reverse().join('.') + '.origin.asn.cymru.com')).match(/^(\\d{1,10})\\b/); if (!as) return null;\n  let n = (await texte(`AS${as[1]}.asn.cymru.com`)).split('|').pop().trim().replace(/, [A-Z]{2}$/, ''); const i = n.indexOf(' - '); if (i > 0) n = n.slice(i + 3);\n  const forme = /[,.]?\\s+(inc|llc|ltd|limited|gmbh|sas|sasu|sarl|s\\.?a\\.?s?|ag|bv|b\\.v|se|corp|corporation|co|oy|ab|srl|spa|plc|kg)\\.?$/i; // « OVH SAS » s'ecrit OVH\n  return { as: as[1], nom: propre(n.replace(forme, '').replace(forme, ''), 40).trim() };\n};\nconst doute = l.some(a => a.distant && !a.serveur), chez = new Map();\nconst demander = [...new Set(l.filter(a => a.publique && (a.distant || (doute && a.os !== 'Linux'))).sort((a, b) => !!b.distant - !!a.distant).map(a => a.publique))].slice(0, 15);\nawait Promise.all(demander.map(async ip => { try { chez.set(ip, await chezQui(ip)); } catch (e) {} }));\nconst maison = new Set(l.filter(a => !a.distant && a.os !== 'Linux' && chez.get(a.publique)).map(a => chez.get(a.publique).as));\nl.filter(a => a.distant).forEach(a => {\n  const h = chez.get(a.publique); if (h && h.nom) a.hebergeur = h.nom;\n  if (!a.serveur && (!h || maison.has(h.as))) { a.distant = false; delete a.hebergeur; } // meme operateur que la maison, ou inconnu : rien ne dit que c'est un serveur loue\n});\nl.forEach(a => { delete a.publique; });\nreturn [{ json: { releve: JSON.stringify(c === 401 || c === 403 ? { refus: true, code: c } : c === 200 ? { appareils: l } : { muet: true }) } }];"
+      }
+    },
+    {
+      "id": "jp8",
+      "name": "Enregistrer Tailscale",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_tailscale($1::jsonb) AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "jp10",
+      "name": "Fin",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11880,
+        200
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { etat: $json.etat } }];"
+      }
+    },
+    {
+      "id": "cf0",
+      "name": "Cloudflare relie ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ ['oui', 'refusee'].includes($json.etat.acces.Cloudflare) && ($('Webhook').isExecuted || Date.now() - ($json.etat.cloudflare || 0) > 3500000) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cfjp10",
+      "name": "Pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [1, 2, 3, 4].map(p => ({ json: { url: `https://api.cloudflare.com/client/v4/zones?per_page=50&page=${p}&order=name` } }));"
+      }
+    },
+    {
+      "id": "cfjp11",
+      "name": "Lire les domaines",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@CLOUDFLARE@",
+          "name": "Infra Room - Cloudflare"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "cfjp12",
+      "name": "Trier zones",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Une cle fausse, un droit absent et une panne ne se disent pas pareil : seule une vraie reponse de Cloudflare compte comme un refus.\nconst r = $input.all().map(i => i.json), corps = x => (x.body && typeof x.body === 'object' ? x.body : {});\nconst refus = r.some(x => [400, 401, 403].includes(Number(x.statusCode)) && corps(x).success === false);\nconst bon = !refus && r.length === 4 && r.every(x => Number(x.statusCode) === 200 && corps(x).success === true && Array.isArray(corps(x).result));\nconst vues = new Set(), zones = [];\nif (bon) for (const x of r) for (const z of corps(x).result) {\n  const nom = String(z.name || '').toLowerCase();\n  if (/^[0-9a-f]{32}$/.test(z.id) && /^[^\\s<>\"'\\/]{3,80}$/.test(nom) && !vues.has(nom)) { vues.add(nom); zones.push({ id: z.id, nom, bureau: String(z.original_registrar || '').replace(/[^\\p{L}\\p{N} ().,&_-]/gu, '').slice(0, 60) }); }\n}\nconst total = bon ? Number((corps(r[0]).result_info || {}).total_count) : 0;\nconst etat = refus ? 'refus' : bon ? 'bon' : 'muet', complet = bon && total === zones.length;\n// Sans domaine a lire, l'appel suivant demande seulement si la cle est active.\nreturn zones.length ? zones.map(z => ({ json: { etat, complet, ...z, url: `https://api.cloudflare.com/client/v4/zones/${z.id}/dns_records?per_page=500` } })) : [{ json: { etat, complet, url: 'https://api.cloudflare.com/client/v4/user/tokens/verify' } }];"
+      }
+    },
+    {
+      "id": "cfjp13",
+      "name": "Lire les adresses",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@CLOUDFLARE@",
+          "name": "Infra Room - Cloudflare"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "cfjp14",
+      "name": "Trier Cloudflare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const z = $('Trier zones').all().map(i => i.json), r = $input.all().map(i => i.json), etat = z[0].etat;\nif (z.length !== r.length) throw new Error('reponses manquantes');\nconst CHEZ = [[/\\.cfargotunnel\\.com$/, 'Tunnel Cloudflare'], [/\\.pages\\.dev$/, 'Cloudflare Pages'], [/\\.workers\\.dev$/, 'Cloudflare Workers'], [/\\.vercel(-dns(-\\d+)?)?\\.(com|app)$|^76\\.76\\.21\\.\\d+$/, 'Vercel'], [/\\.netlify\\.(app|com)$/, 'Netlify'], [/\\.github\\.io$/, 'GitHub Pages'], [/^213\\.186\\.33\\.5$/, 'OVH : attente ou redirection']];\nconst chez = v => { const c = String(v || '').toLowerCase().replace(/\\.$/, ''), t = CHEZ.find(x => x[0].test(c)); return t ? t[1] : c.replace(/[^\\p{L}\\p{N}.:_-]/gu, '').slice(0, 40); };\nconst pluriel = n => `${n} sous-domaine${n > 1 ? 's' : ''}`;\n// Vers quoi pointe un domaine : son adresse nue, sinon www, sinon la destination la plus frequente de ses sous-domaines.\nconst cible = (nom, l) => {\n  const a = l.filter(x => x && ['A', 'AAAA', 'CNAME'].includes(x.type) && x.content), de = n => a.find(x => String(x.name).toLowerCase() === n);\n  const p = de(nom) || de('www.' + nom); if (p) return chez(p.content);\n  const c = {}; a.filter(x => !/(^|\\.)_/.test(String(x.name))).forEach(x => { const k = chez(x.content); c[k] = (c[k] || 0) + 1; });\n  const m = Object.entries(c).sort((x, y) => y[1] - x[1])[0]; return m ? `${m[0]} (${pluriel(m[1])})` : '';\n};\nconst lu = x => Number(x.statusCode) === 200 && x.body && x.body.success === true;\nlet d;\nif (etat === 'refus') d = { refus: true, active: lu(r[0]) };\nelse if (etat !== 'bon') d = { muet: true };\nelse if (!z[0].id) d = { domaines: [], complet: false, vide: true };\nelse if (r.every(x => [401, 403].includes(Number(x.statusCode)))) d = { refus: true, dns: true };\nelse d = { complet: z[0].complet, domaines: z.map((x, i) => ({ nom: x.nom, bureau: x.bureau, cible: lu(r[i]) && Array.isArray(r[i].body.result) ? cible(x.nom, r[i].body.result) : null })) };\nreturn [{ json: { releve: JSON.stringify(d) } }];"
+      }
+    },
+    {
+      "id": "cfjp15",
+      "name": "Enregistrer Cloudflare",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_cloudflare($1::jsonb) AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "ovh0",
+      "name": "OVH relie ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3520,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ ['oui', 'refusee'].includes($json.etat.acces.OVH) && ($('Webhook').isExecuted || Date.now() - ($json.etat.ovh || 0) > 3500000) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ovhjp17",
+      "name": "Lire OVH",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3740,
+        0
+      ],
+      "parameters": {
+        "url": "https://eu.api.ovh.com/v1/domain",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpTemplatedCustomAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpTemplatedCustomAuth": {
+          "id": "@OVH@",
+          "name": "Infra Room - OVH"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "ovhjp18",
+      "name": "Trier OVH",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const c = Number($json.statusCode) || 0, b = $json.body;\n// La signature demandee par OVH est calculee dans le coffre de n8n : ce workflow ne voit jamais la cle. OVH dit en clair ce qui ne va pas.\nconst ovh = !!(b && typeof b === 'object' && b.class), dit = ovh ? String(b.message || '') : '', l = c === 200 && Array.isArray(b) ? b : null;\nconst tous = [...new Set((l || []).map(x => String(x).toLowerCase()).filter(x => /^[^\\s<>\"'\\/?&#%]{3,80}$/.test(x)))], noms = tous.slice(0, 100);\nconst non = ovh && [400, 401, 403].includes(c), etat = l ? 'bon' : !non || /time/i.test(dit) ? 'muet' : /granted/i.test(dit) ? 'droit' : 'cle', complet = !!l && noms.length === l.length;\nconst dns = x => `https://cloudflare-dns.com/dns-query?type=A&name=${encodeURIComponent(x)}`;\nreturn noms.length ? noms.flatMap(nom => [{ json: { etat, complet, nom, url: dns('www.' + nom) } }, { json: { etat, complet, nom, url: dns(nom) } }]) : [{ json: { etat, complet, url: dns('example.com') } }];"
+      }
+    },
+    {
+      "id": "ovhjp19",
+      "name": "Annuaire",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4180,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/dns-json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 6000,
+          "batching": {
+            "batch": {
+              "batchSize": 20,
+              "batchInterval": 250
+            }
+          },
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "ovhjp20",
+      "name": "Trier annuaire",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const z = $('Trier OVH').all().map(i => i.json), r = $input.all().map(i => i.json), etat = z[0].etat;\nif (z.length !== r.length) throw new Error('reponses manquantes');\nconst CHEZ = [[/\\.cfargotunnel\\.com$/, 'Tunnel Cloudflare'], [/\\.pages\\.dev$/, 'Cloudflare Pages'], [/\\.workers\\.dev$/, 'Cloudflare Workers'], [/\\.vercel(-dns(-\\d+)?)?\\.(com|app)$|^76\\.76\\.21\\.\\d+$/, 'Vercel'], [/\\.netlify\\.(app|com)$/, 'Netlify'], [/\\.github\\.io$/, 'GitHub Pages'], [/^213\\.186\\.33\\.5$/, 'OVH : attente ou redirection']];\nconst chez = v => { const c = String(v || '').toLowerCase().replace(/\\.$/, ''), t = CHEZ.find(x => x[0].test(c)); return t ? t[1] : c.replace(/[^\\p{L}\\p{N}.:_-]/gu, '').slice(0, 40); };\n\n// L'annuaire public dit ou mene un nom : la liste de ses etapes, null s'il n'a pas repondu.\nconst suite = x => { try { const f = JSON.parse(x.data ?? x.body); return Number(x.statusCode) === 200 && [0, 3].includes(f.Status) ? (Array.isArray(f.Answer) ? f.Answer : []).filter(a => a && [1, 5].includes(a.type)).sort((a, b) => b.type - a.type || (a.type === 1 ? String(a.data).localeCompare(String(b.data)) : 0)).map(a => chez(a.data)) : null; } catch (e) { return null; } };\nconst connus = CHEZ.map(x => x[1]), cible = (www, nu) => {\n  if (!www || !nu) return null;\n  const t = [...www, ...nu].find(x => connus.includes(x)); return t || nu[0] || www[0] || 'Pas de site à son adresse principale';\n};\nlet d;\nif (etat === 'cle' || etat === 'droit') d = { refus: true, droit: etat === 'droit' };\nelse if (etat !== 'bon') d = { muet: true };\nelse if (!z[0].nom) d = { domaines: [], complet: false, vide: true };\nelse { d = { complet: z[0].complet, domaines: [] }; for (let i = 0; i < z.length; i += 2) d.domaines.push({ nom: z[i].nom, bureau: 'OVH', cible: cible(suite(r[i]), suite(r[i + 1])) }); }\nreturn [{ json: { releve: JSON.stringify(d) } }];"
+      }
+    },
+    {
+      "id": "ovhjp21",
+      "name": "Enregistrer OVH",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        4620,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_ovh($1::jsonb) AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "fbx0",
+      "name": "Box reliee ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5060,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ ['oui', 'refusee'].includes($json.etat.acces.Box) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "fbxjp24",
+      "name": "Defi",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "url": "https://mafreebox.freebox.fr/api/v8/login/",
+        "provideSslCertificates": true,
+        "options": {
+          "timeout": 6000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpSslAuth": {
+          "id": "@FREEBOX_CA@",
+          "name": "Infra Room - certificat Freebox"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "fbxjp25",
+      "name": "Signer",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        5500,
+        0
+      ],
+      "parameters": {
+        "action": "hmac",
+        "binaryData": false,
+        "type": "SHA1",
+        "value": "={{ $json.body?.result?.challenge || 'aucun' }}",
+        "dataPropertyName": "signe",
+        "encoding": "hex"
+      },
+      "credentials": {
+        "crypto": {
+          "id": "@FREEBOX@",
+          "name": "Infra Room - Freebox"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "fbxjp26",
+      "name": "Signe ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5720,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!$json.signe && !!$('Defi').first().json.body?.result?.challenge }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "fbxjp27",
+      "name": "Session",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5940,
+        0
+      ],
+      "parameters": {
+        "url": "https://mafreebox.freebox.fr/api/v8/login/session/",
+        "provideSslCertificates": true,
+        "method": "POST",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "app_id",
+              "value": "fr.infra-room"
+            },
+            {
+              "name": "password",
+              "value": "={{ $json.signe || 'aucun' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 6000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpSslAuth": {
+          "id": "@FREEBOX_CA@",
+          "name": "Infra Room - certificat Freebox"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "fbxjp28",
+      "name": "Ouverte ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6160,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!$json.body?.result?.session_token }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "fbxjp29",
+      "name": "Ligne",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6380,
+        0
+      ],
+      "parameters": {
+        "url": "https://mafreebox.freebox.fr/api/v8/connection/",
+        "provideSslCertificates": true,
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Fbx-App-Auth",
+              "value": "={{ $('Session').first().json.body?.result?.session_token || 'aucun' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 6000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpSslAuth": {
+          "id": "@FREEBOX_CA@",
+          "name": "Infra Room - certificat Freebox"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "fbxjp30",
+      "name": "Appareils",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6600,
+        0
+      ],
+      "parameters": {
+        "url": "https://mafreebox.freebox.fr/api/v8/lan/browser/pub/",
+        "provideSslCertificates": true,
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Fbx-App-Auth",
+              "value": "={{ $('Session').first().json.body?.result?.session_token || 'aucun' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 6000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpSslAuth": {
+          "id": "@FREEBOX_CA@",
+          "name": "Infra Room - certificat Freebox"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "fbxjp31",
+      "name": "Rendre",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6820,
+        0
+      ],
+      "parameters": {
+        "url": "https://mafreebox.freebox.fr/api/v8/login/logout/",
+        "provideSslCertificates": true,
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Fbx-App-Auth",
+              "value": "={{ $('Session').first().json.body?.result?.session_token || 'aucun' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 6000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpSslAuth": {
+          "id": "@FREEBOX_CA@",
+          "name": "Infra Room - certificat Freebox"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "fbxjp32",
+      "name": "Trier box",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7040,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Lecture seule. L'adresse Internet de la box, que la reponse contient, n'est pas reprise.\nconst lu = nom => { if (!$(nom).isExecuted) return null; const x = $(nom).first().json, b = x.body; return Number(x.statusCode) === 200 && b && b.success === true ? b.result : null; };\nconst propre = (t, n) => [...String(t ?? '').replace(/[^\\p{L}\\p{N} ().,'_-]/gu, '').trim()].slice(0, n).join(''), entier = v => Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) < 1e15 ? Math.round(Number(v)) : null;\n// Sans defi signe, la session n'est pas demandee : c'est une panne, jamais un refus.\nconst s = $('Session').isExecuted ? $('Session').first().json : {}, dit = (s.body && s.body.error_code) || '', session = lu('Session');\nlet d;\nif (!session) d = ['invalid_token', 'pending_token', 'apps_denied'].includes(dit) ? { refus: true, dit } : { muet: true };\nelse {\n  const l = lu('Ligne'), h = lu('Appareils');\n  if (!l || !Array.isArray(h)) d = { muet: true };\n  else {\n    const appareils = h.filter(a => a && a.id).slice(0, 300).map(a => {\n      const ips = (Array.isArray(a.l3connectivities) ? a.l3connectivities : []).filter(x => x && x.af === 'ipv4' && /^[0-9.]{7,15}$/.test(x.addr || '')), ip = ips.find(x => x.active) || ips[0];\n      return { ref: String(a.id).slice(0, 80), nom: propre(a.primary_name, 60), type: /^[a-z_]{2,30}$/.test(a.host_type || '') ? a.host_type : '', marque: propre(a.vendor_name, 60), ip: ip ? ip.addr : '', actif: a.active === true, vu: entier(a.last_activity) || null };\n    });\n    d = { complet: h.length <= 300, appareils, droits: Object.entries(session.permissions || {}).filter(([k, v]) => v === true && /^[a-z_]{2,20}$/.test(k)).map(([k]) => k),\n      ligne: { ok: l.state === 'up', type: /^[a-z0-9]{2,20}$/.test(l.media || '') ? l.media : '', descend: entier(l.bandwidth_down), monte: entier(l.bandwidth_up), recoit: entier(l.rate_down), envoie: entier(l.rate_up) } };\n  }\n}\nreturn [{ json: { releve: JSON.stringify(d) } }];"
+      }
+    },
+    {
+      "id": "fbxjp33",
+      "name": "Enregistrer box",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        7260,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_freebox($1::jsonb) AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "cool1",
+      "name": "Chercher Coolify",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7700,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const etat = $input.first().json.etat, prive = /^100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3}$/;\nconst l = etat.machines.filter(m => m.enLigne && !m.hote && m.role === 'serveur').map(m => ({ machine: m.id, adresse: (m.liens.find(x => x.net === 'tailscale') || {}).ip })).filter(m => prive.test(m.adresse || '')).slice(0, 10);\nconst r = await Promise.all(l.map(async m => { try { const x = await this.helpers.httpRequest({ url: `http://${m.adresse}:8000/api/health`, timeout: 4000, returnFullResponse: true, ignoreHttpStatusErrors: true, disableFollowRedirect: true }); return x.statusCode === 200 && String(x.body).trim() === 'OK' ? m : null; } catch (e) { return null; } }));\n// Deja connu : on garde le meme s'il repond encore.\nconst connu = r.find(m => m && etat.coolify && m.machine === etat.coolify.machine);\nreturn [{ json: { vu: JSON.stringify(connu || r.find(Boolean) || {}) } }];"
+      }
+    },
+    {
+      "id": "cool2",
+      "name": "Noter Coolify",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        7920,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_coolify_vu($1::jsonb) AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.vu] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "cool3",
+      "name": "Coolify relie ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        8140,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!$json.etat.coolify && ['oui', 'refusee'].includes($json.etat.acces.Coolify) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cooljp38",
+      "name": "Coolify",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8360,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const ETAT = $('Noter Coolify').first().json.etat;\nconst a = ETAT.coolify, base = `http://${a ? a.adresse : '127.0.0.1'}:8000/api/v1`;\nreturn [{ json: { url: `${base}/servers` } }];"
+      }
+    },
+    {
+      "id": "cooljp39",
+      "name": "Lire serveurs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        8580,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@COOLIFY@",
+          "name": "Infra Room - Coolify"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "cooljp40",
+      "name": "Trier serveurs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8800,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const ETAT = $('Noter Coolify').first().json.etat;\nconst a = ETAT.coolify, base = `http://${a ? a.adresse : '127.0.0.1'}:8000/api/v1`;\nconst c = Number($json.statusCode) || 0, dit = String(($json.body && $json.body.message) || '');\nconst sans = d => [{ json: { d, url: `${base}/version` } }];\nif (c === 401) return sans({ refus: true });\nif (c === 403) return sans(/disabled/i.test(dit) ? { eteinte: true } : /not allowed/i.test(dit) ? { adresse: true } : { refus: true, droit: true });\nif (c !== 200 || !Array.isArray($json.body)) return sans({ muet: true });\n// Le serveur ou Coolify est installe s'appelle « host.docker.internal » ; un autre se reconnait a son adresse privee.\nconst l = $json.body.filter(s => s && /^[A-Za-z0-9-]{8,40}$/.test(s.uuid || '')).map(s => ({ uuid: s.uuid, machine: /^(host\\.docker\\.internal|localhost|127\\.0\\.0\\.1)$/.test(s.ip) ? a.machine : (ETAT.machines.find(m => m.liens.some(x => x.ip === s.ip)) || {}).id })).filter(s => s.machine).slice(0, 10);\nreturn l.length ? l.map(s => ({ json: { machine: s.machine, url: `${base}/servers/${s.uuid}/resources` } })) : sans({ conteneurs: [], complet: false });"
+      }
+    },
+    {
+      "id": "cooljp41",
+      "name": "Lire ressources",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        9020,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@COOLIFY@",
+          "name": "Infra Room - Coolify"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "cooljp42",
+      "name": "Trier ressources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const ETAT = $('Noter Coolify').first().json.etat;\nconst a = ETAT.coolify, base = `http://${a ? a.adresse : '127.0.0.1'}:8000/api/v1`;\nconst q = $('Trier serveurs').all().map(i => i.json), r = $input.all().map(i => i.json);\nif (q.length !== r.length) throw new Error('reponses manquantes');\nconst sans = (d, seuls = []) => [{ json: { d, seuls, url: `${base}/version` } }];\nif (q[0].d) return sans(q[0].d);\nlet complet = true; const l = [];\nr.forEach((x, i) => { if (Number(x.statusCode) === 200 && Array.isArray(x.body)) x.body.forEach(b => b && /^[A-Za-z0-9-]{8,40}$/.test(b.uuid || '') && l.push({ uuid: b.uuid, nom: b.name, type: String(b.type || ''), status: b.status, machine: q[i].machine })); else complet = false; });\nif (!l.length) return sans(complet ? { conteneurs: [], complet } : { muet: true });\nconst services = l.filter(x => x.type === 'service').slice(0, 60), seuls = l.filter(x => x.type !== 'service').slice(0, 60);\nreturn services.length ? services.map((x, i) => ({ json: { machine: x.machine, complet, seuls: i ? [] : seuls, url: `${base}/services/${x.uuid}` } })) : sans({ conteneurs: [], complet }, seuls);"
+      }
+    },
+    {
+      "id": "cooljp43",
+      "name": "Lire services",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        9460,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@COOLIFY@",
+          "name": "Infra Room - Coolify"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "cooljp44",
+      "name": "Trier Coolify",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9680,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Seuls le nom, l'image et l'etat sont repris. Ni reglage, ni mot de passe : cette cle ne les voit pas.\nconst q = $('Trier ressources').all().map(i => i.json), r = $input.all().map(i => i.json);\nif (q.length !== r.length) throw new Error('reponses manquantes');\nconst CONNUS = [[/n8nio\\/runners/, 'n8n runners', 'Automatisation et données'], [/n8nio\\/n8n/, 'n8n', 'Automatisation et données'], [/postgres|pgvector/, 'Postgres', 'Automatisation et données'], [/speaches|whisper/, 'Whisper', 'IA'], [/ollama/, 'Ollama', 'IA'], [/redis|valkey|dragonfly/, 'Redis', 'Automatisation et données'], [/mariadb/, 'MariaDB', 'Automatisation et données'], [/mysql/, 'MySQL', 'Automatisation et données'], [/uptime-kuma/, 'Uptime', 'Réseau et supervision'], [/beszel/, 'Beszel', 'Réseau et supervision']];\nconst propre = (t, n) => String(t || '').replace(/[^\\p{L}\\p{N} ().,_-]/gu, '').trim().slice(0, n), ok = s => /^running/i.test(String(s || ''));\nconst fiche = (x, image, machine) => { const k = CONNUS.find(c => c[0].test(`${image || ''}`.toLowerCase())) || CONNUS.find(c => c[0].test(`${x.type || ''} ${x.name || x.nom || ''}`.toLowerCase())); return { ref: String(x.uuid), nom: k ? k[1] : propre(x.human_name || x.name || x.nom, 60), usage: k ? k[2] : '', ok: ok(x.status), machine }; };\nconst l = q.flatMap(x => x.seuls || []).map(x => fiche(x, '', x.machine)); let complet = !q[0].d || q[0].d.complet !== false;\nif (q[0].d && !q[0].d.conteneurs) return [{ json: { releve: JSON.stringify(q[0].d) } }];\nif (!q[0].d) r.forEach((x, i) => { const b = x.body; if (!q[i].complet) complet = false; if (Number(x.statusCode) !== 200 || !b) { complet = false; return; } [...(b.applications || []), ...(b.databases || [])].filter(y => y && y.uuid).forEach(y => l.push(fiche(y, y.image, q[i].machine))); });\nreturn [{ json: { releve: JSON.stringify(!l.length && !complet ? { muet: true } : { conteneurs: l.filter(x => x.nom), complet }) } }];"
+      }
+    },
+    {
+      "id": "cooljp45",
+      "name": "Enregistrer Coolify",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        9900,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_coolify($1::jsonb) AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "bes1",
+      "name": "Etat mesures",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        9900,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_etat() AS etat",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RO@",
+          "name": "spark-app-ro"
+        }
+      }
+    },
+    {
+      "id": "bes2",
+      "name": "Beszel relie ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        10120,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ ['oui', 'refusee'].includes($json.etat.acces.Beszel) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "besjp47",
+      "name": "Essayer Beszel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        10340,
+        0
+      ],
+      "parameters": {
+        "url": "http://beszel:8090/api/beszel/info",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@BESZEL@",
+          "name": "Infra Room - Beszel"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "besjp48",
+      "name": "Compte",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10560,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const c = Number($json.statusCode) || 0;\nif (c !== 200 && c !== 401 && c !== 403) return [{ json: { ok: true } }];\nreturn [{ json: { ok: c === 200 } }];"
+      }
+    },
+    {
+      "id": "besjp49",
+      "name": "Mesures",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10780,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const b = 'http://beszel:8090/api/collections/';\nreturn ['systems/records?perPage=200&fields=id,host,status', 'system_details/records?perPage=200&fields=system,os_name,cpu', \"system_stats/records?perPage=1000&sort=-created&fields=system,created,stats.m,stats.mu,stats.d,stats.du,stats.cpu&filter=\" + encodeURIComponent(\"type='1m'\"), \"system_stats/records?perPage=1000&sort=-created&fields=system,created,stats.cpu&filter=\" + encodeURIComponent(\"type='20m'\")].map(x => ({ json: { url: b + x } }));"
+      }
+    },
+    {
+      "id": "besjp50",
+      "name": "Lire Beszel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        11000,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "@BESZEL@",
+          "name": "Infra Room - Beszel"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "besjp51",
+      "name": "Trier Beszel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r = $input.all().map(i => i.json), c = r.map(x => Number(x.statusCode) || 0), l = i => (r[i].body && Array.isArray(r[i].body.items) ? r[i].body.items : null);\nconst rendre = d => [{ json: { releve: JSON.stringify(d) } }];\nif (r.length !== 4) return rendre({ muet: true });\nif (c.some(x => x === 401 || x === 403)) return rendre({ refus: true });\nif (c.some(x => x !== 200) || !l(0) || !l(1) || !l(2) || !l(3)) return rendre({ muet: true });\n// Un jeton efface ou perime ne donne pas d'erreur : Beszel rend une liste vide. L'essai du compte le dit.\nif (!$('Compte').first().json.ok) return rendre({ refus: true });\nconst go = v => Math.round(Number(v) * 10) / 10, paire = (u, t) => Number(t) > 0 && Number(u) >= 0 ? [go(u), Math.round(Number(t))] : null, propre = t => String(t || '').replace(/[^\\p{L}\\p{N} ().,/_-]/gu, '').trim().slice(0, 60);\nconst pc = v => Number.isFinite(v) && v >= 0 && v <= 100 ? Math.round(v) : null;\nconst courbe = (k, id, duree) => { const d = Date.now() / 1000 - duree; return l(k).filter(x => x.system === id).map(x => [Math.round(Date.parse(String(x.created).replace(' ', 'T')) / 1000), pc((x.stats || {}).cpu)]).filter(x => x[0] > d && x[1] !== null).reverse(); };\nreturn rendre({ mesures: l(0).filter(s => s && s.id).map(s => {\n  const x = l(2).find(k => k.system === s.id), i = l(1).find(k => k.system === s.id) || {}, e = (x && x.stats) || {};\n  return { ip: String(s.host || '').slice(0, 60), mem: paire(e.mu, e.m), disque: paire(e.du, e.d), cpu: pc(e.cpu), heure: courbe(2, s.id, 3600), jour: courbe(3, s.id, 86400), quand: x ? String(x.created).replace(' ', 'T') : null, version: propre(i.os_name).replace(/^(macOS|Linux) /, ''), modele: propre(i.cpu).replace(/^Apple /, '') };\n// Machine reinstallee : deux fiches pour la meme adresse, la mesure la plus recente passe devant.\n}).sort((a, b) => String(b.quand || '').localeCompare(String(a.quand || ''))) });"
+      }
+    },
+    {
+      "id": "besjp52",
+      "name": "Enregistrer Beszel",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        11440,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_beszel($1::jsonb) AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Sondes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sondes": {
+      "main": [
+        [
+          {
+            "node": "Sonder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sonder": {
+      "main": [
+        [
+          {
+            "node": "Trier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Toutes les 5 minutes": {
+      "main": [
+        [
+          {
+            "node": "Sondes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enregistrer": {
+      "main": [
+        [
+          {
+            "node": "Tailscale relie ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tailscale relie ?": {
+      "main": [
+        [
+          {
+            "node": "Lire Tailscale",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cloudflare relie ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire Tailscale": {
+      "main": [
+        [
+          {
+            "node": "Trier Tailscale",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier Tailscale": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer Tailscale",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enregistrer Tailscale": {
+      "main": [
+        [
+          {
+            "node": "Cloudflare relie ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pages": {
+      "main": [
+        [
+          {
+            "node": "Lire les domaines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire les domaines": {
+      "main": [
+        [
+          {
+            "node": "Trier zones",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier zones": {
+      "main": [
+        [
+          {
+            "node": "Lire les adresses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire les adresses": {
+      "main": [
+        [
+          {
+            "node": "Trier Cloudflare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier Cloudflare": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer Cloudflare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cloudflare relie ?": {
+      "main": [
+        [
+          {
+            "node": "Pages",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "OVH relie ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enregistrer Cloudflare": {
+      "main": [
+        [
+          {
+            "node": "OVH relie ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire OVH": {
+      "main": [
+        [
+          {
+            "node": "Trier OVH",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier OVH": {
+      "main": [
+        [
+          {
+            "node": "Annuaire",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Annuaire": {
+      "main": [
+        [
+          {
+            "node": "Trier annuaire",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier annuaire": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer OVH",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OVH relie ?": {
+      "main": [
+        [
+          {
+            "node": "Lire OVH",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Box reliee ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enregistrer OVH": {
+      "main": [
+        [
+          {
+            "node": "Box reliee ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Defi": {
+      "main": [
+        [
+          {
+            "node": "Signer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signer": {
+      "main": [
+        [
+          {
+            "node": "Signe ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signe ?": {
+      "main": [
+        [
+          {
+            "node": "Session",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Trier box",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Session": {
+      "main": [
+        [
+          {
+            "node": "Ouverte ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ouverte ?": {
+      "main": [
+        [
+          {
+            "node": "Ligne",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Trier box",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ligne": {
+      "main": [
+        [
+          {
+            "node": "Appareils",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Appareils": {
+      "main": [
+        [
+          {
+            "node": "Rendre",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rendre": {
+      "main": [
+        [
+          {
+            "node": "Trier box",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier box": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer box",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Box reliee ?": {
+      "main": [
+        [
+          {
+            "node": "Defi",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Etat mesures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enregistrer box": {
+      "main": [
+        [
+          {
+            "node": "Etat mesures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chercher Coolify": {
+      "main": [
+        [
+          {
+            "node": "Noter Coolify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Noter Coolify": {
+      "main": [
+        [
+          {
+            "node": "Coolify relie ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Coolify": {
+      "main": [
+        [
+          {
+            "node": "Lire serveurs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire serveurs": {
+      "main": [
+        [
+          {
+            "node": "Trier serveurs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier serveurs": {
+      "main": [
+        [
+          {
+            "node": "Lire ressources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire ressources": {
+      "main": [
+        [
+          {
+            "node": "Trier ressources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier ressources": {
+      "main": [
+        [
+          {
+            "node": "Lire services",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire services": {
+      "main": [
+        [
+          {
+            "node": "Trier Coolify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier Coolify": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer Coolify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Coolify relie ?": {
+      "main": [
+        [
+          {
+            "node": "Coolify",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Etat mesures": {
+      "main": [
+        [
+          {
+            "node": "Beszel relie ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Essayer Beszel": {
+      "main": [
+        [
+          {
+            "node": "Compte",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compte": {
+      "main": [
+        [
+          {
+            "node": "Mesures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mesures": {
+      "main": [
+        [
+          {
+            "node": "Lire Beszel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire Beszel": {
+      "main": [
+        [
+          {
+            "node": "Trier Beszel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier Beszel": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer Beszel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enregistrer Beszel": {
+      "main": [
+        [
+          {
+            "node": "Chercher Coolify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Beszel relie ?": {
+      "main": [
+        [
+          {
+            "node": "Essayer Beszel",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Chercher Coolify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "executionTimeout": 120
+  }
+}

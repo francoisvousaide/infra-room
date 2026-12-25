@@ -1,0 +1,601 @@
+{
+  "name": "Infra Room - relier la box",
+  "nodes": [
+    {
+      "id": "jp0",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "infra-room/relier-box",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "infra-room-relier-box"
+    },
+    {
+      "id": "jp1",
+      "name": "Garde",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Seule l'entree privee de Caddy presente ce nom ; un appel venu d'Internet en porte un autre.\nconst j = $input.first().json, h = j.headers;\nif (h && h.host !== 'infra-room.prive') throw new Error('appel refuse');\nreturn [{ json: { retirer: (j.body || {}).retirer === true } }];"
+      }
+    },
+    {
+      "id": "jp2",
+      "name": "Retirer ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.retirer }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "jp20",
+      "name": "Oublier",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        -200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_delier('Box') AS etat",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "jp4",
+      "name": "Defi",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "url": "https://mafreebox.freebox.fr/api/v8/login/",
+        "provideSslCertificates": true,
+        "options": {
+          "timeout": 6000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpSslAuth": {
+          "id": "@FREEBOX_CA@",
+          "name": "Infra Room - certificat Freebox"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp5",
+      "name": "Signer",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "action": "hmac",
+        "binaryData": false,
+        "type": "SHA1",
+        "value": "={{ $json.body?.result?.challenge || 'aucun' }}",
+        "dataPropertyName": "signe",
+        "encoding": "hex"
+      },
+      "credentials": {
+        "crypto": {
+          "id": "@FREEBOX@",
+          "name": "Infra Room - Freebox"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp6",
+      "name": "Signe ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!$json.signe && !!$('Defi').first().json.body?.result?.challenge }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "jp7",
+      "name": "Session",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "url": "https://mafreebox.freebox.fr/api/v8/login/session/",
+        "provideSslCertificates": true,
+        "method": "POST",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "app_id",
+              "value": "fr.infra-room"
+            },
+            {
+              "name": "password",
+              "value": "={{ $json.signe || 'aucun' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 6000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpSslAuth": {
+          "id": "@FREEBOX_CA@",
+          "name": "Infra Room - certificat Freebox"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp8",
+      "name": "Ouverte ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!$json.body?.result?.session_token }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "jp9",
+      "name": "Ligne",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "url": "https://mafreebox.freebox.fr/api/v8/connection/",
+        "provideSslCertificates": true,
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Fbx-App-Auth",
+              "value": "={{ $('Session').first().json.body?.result?.session_token || 'aucun' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 6000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpSslAuth": {
+          "id": "@FREEBOX_CA@",
+          "name": "Infra Room - certificat Freebox"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp10",
+      "name": "Appareils",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        0
+      ],
+      "parameters": {
+        "url": "https://mafreebox.freebox.fr/api/v8/lan/browser/pub/",
+        "provideSslCertificates": true,
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Fbx-App-Auth",
+              "value": "={{ $('Session').first().json.body?.result?.session_token || 'aucun' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 6000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpSslAuth": {
+          "id": "@FREEBOX_CA@",
+          "name": "Infra Room - certificat Freebox"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp11",
+      "name": "Rendre",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        0
+      ],
+      "parameters": {
+        "url": "https://mafreebox.freebox.fr/api/v8/login/logout/",
+        "provideSslCertificates": true,
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Fbx-App-Auth",
+              "value": "={{ $('Session').first().json.body?.result?.session_token || 'aucun' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 6000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpSslAuth": {
+          "id": "@FREEBOX_CA@",
+          "name": "Infra Room - certificat Freebox"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp12",
+      "name": "Trier box",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Lecture seule. L'adresse Internet de la box, que la reponse contient, n'est pas reprise.\nconst lu = nom => { if (!$(nom).isExecuted) return null; const x = $(nom).first().json, b = x.body; return Number(x.statusCode) === 200 && b && b.success === true ? b.result : null; };\nconst propre = (t, n) => [...String(t ?? '').replace(/[^\\p{L}\\p{N} ().,'_-]/gu, '').trim()].slice(0, n).join(''), entier = v => Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) < 1e15 ? Math.round(Number(v)) : null;\n// Sans defi signe, la session n'est pas demandee : c'est une panne, jamais un refus.\nconst s = $('Session').isExecuted ? $('Session').first().json : {}, dit = (s.body && s.body.error_code) || '', session = lu('Session');\nlet d;\nif (!session) d = ['invalid_token', 'pending_token', 'apps_denied'].includes(dit) ? { refus: true, dit } : { muet: true };\nelse {\n  const l = lu('Ligne'), h = lu('Appareils');\n  if (!l || !Array.isArray(h)) d = { muet: true };\n  else {\n    const appareils = h.filter(a => a && a.id).slice(0, 300).map(a => {\n      const ips = (Array.isArray(a.l3connectivities) ? a.l3connectivities : []).filter(x => x && x.af === 'ipv4' && /^[0-9.]{7,15}$/.test(x.addr || '')), ip = ips.find(x => x.active) || ips[0];\n      return { ref: String(a.id).slice(0, 80), nom: propre(a.primary_name, 60), type: /^[a-z_]{2,30}$/.test(a.host_type || '') ? a.host_type : '', marque: propre(a.vendor_name, 60), ip: ip ? ip.addr : '', actif: a.active === true, vu: entier(a.last_activity) || null };\n    });\n    d = { complet: h.length <= 300, appareils, droits: Object.entries(session.permissions || {}).filter(([k, v]) => v === true && /^[a-z_]{2,20}$/.test(k)).map(([k]) => k),\n      ligne: { ok: l.state === 'up', type: /^[a-z0-9]{2,20}$/.test(l.media || '') ? l.media : '', descend: entier(l.bandwidth_down), monte: entier(l.bandwidth_up), recoit: entier(l.rate_down), envoie: entier(l.rate_up) } };\n  }\n}\nreturn [{ json: { releve: JSON.stringify(d) } }];"
+      }
+    },
+    {
+      "id": "jp13",
+      "name": "Enregistrer box",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2860,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT CASE WHEN $1::jsonb->>'dit' = 'apps_denied' THEN jsonb_build_object('erreur', 'Ta box refuse toutes les applications. Autorise-les dans Freebox OS, « Gestion des accès »')\n  WHEN $1::jsonb->>'refus' = 'true' THEN jsonb_build_object('erreur', 'La box refuse cet accès. Refais la demande')\n  WHEN $1::jsonb->>'muet' = 'true' THEN jsonb_build_object('erreur', 'La box ne répond pas. Réessaie dans un instant')\n  ELSE jp_freebox($1::jsonb, true) END AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Garde",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Garde": {
+      "main": [
+        [
+          {
+            "node": "Retirer ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retirer ?": {
+      "main": [
+        [
+          {
+            "node": "Oublier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Defi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Defi": {
+      "main": [
+        [
+          {
+            "node": "Signer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signer": {
+      "main": [
+        [
+          {
+            "node": "Signe ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signe ?": {
+      "main": [
+        [
+          {
+            "node": "Session",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Trier box",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Session": {
+      "main": [
+        [
+          {
+            "node": "Ouverte ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ouverte ?": {
+      "main": [
+        [
+          {
+            "node": "Ligne",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Trier box",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ligne": {
+      "main": [
+        [
+          {
+            "node": "Appareils",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Appareils": {
+      "main": [
+        [
+          {
+            "node": "Rendre",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rendre": {
+      "main": [
+        [
+          {
+            "node": "Trier box",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier box": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer box",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "executionTimeout": 45
+  }
+}

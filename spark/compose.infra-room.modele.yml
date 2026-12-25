@@ -1,0 +1,74 @@
+# Pose par l'installation d'Infra Room, qui le reecrit a chaque mise a jour. Tes propres ajouts vont dans un autre fichier.
+services:
+  # Beszel (licence MIT) : reçoit les mesures des machines pour Infra Room. Il fait partie de Spark : démarré, sauvegardé et déménagé avec lui.
+  # Aucun port ouvert : seuls Caddy (entrée privée) et n8n le joignent, par le réseau interne. Ni Docker ni dossier de la machine ne lui sont donnés.
+  beszel:
+    image: henrygd/beszel:0.21.2@sha256:b0be90bd4aee2993fde763032a5098ce4386fba43cfe5031ec017b8d9e8c97a2
+    restart: unless-stopped
+    mem_limit: 192m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SHARE_ALL_SYSTEMS: "true" # le compte de lecture d'Infra Room voit les machines sans pouvoir les modifier
+      CONTAINER_DETAILS: "false" # ni journaux ni réglages des conteneurs
+    volumes: ["beszel_data:/beszel_data"]
+    networks: [spark]
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+    healthcheck: { test: ["CMD", "/beszel", "health", "--url", "http://localhost:8090"], interval: 120s, timeout: 5s, start_period: 10s }
+  # Inventaire : dit a Infra Room le nom de ce qui tourne dans Spark. Il lit l'annuaire du reseau interne, rien d'autre :
+  # aucun acces a Docker, aucun port ouvert, aucun fichier de la machine. Un conteneur ajoute a Spark y apparait tout seul.
+  inventaire:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    mem_limit: 64m
+    read_only: true
+    user: "65534:65534"
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE] # demandee par le programme Caddy pour demarrer
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=4m,mode=1777"]
+    environment: { HOME: /tmp, XDG_CONFIG_HOME: /tmp, XDG_DATA_HOME: /tmp, ADRESSE: "@ADRESSE@" } # le nom que Tailscale a donne a Spark
+    networks: [spark]
+    logging: { driver: json-file, options: { max-size: "5m", max-file: "2" } }
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        mkdir -p /tmp/w
+        lister() {
+          ip=$$(hostname -i | cut -d' ' -f1); base=$${ip%.*}; l=''; i=2
+          # Toutes les adresses en meme temps, 3 secondes au plus : selon le reseau, une adresse vide met 5 secondes a repondre.
+          while [ $$i -le 60 ]; do
+            (timeout 3 nslookup $$base.$$i 127.0.0.11 2>/dev/null | sed -n 's/.*name = \(.*\)-\([a-z0-9_-]*\)-[0-9]*\.\1_.*/\2/p' | head -1 > /tmp/n$$i) &
+            i=$$((i+1))
+          done
+          wait
+          for n in $$(cat /tmp/n[0-9]*); do l="$$l,\"$$n\""; done
+          printf '{"services":[%s],"adresse":"%s"}' "$${l#,}" "$$ADRESSE" > /tmp/w/n && mv /tmp/w/n /tmp/w/services.json
+        }
+        (while :; do lister; sleep 60; done) &
+        exec caddy file-server --root /tmp/w --listen :8080
+  # Tailscale (licence BSD-3) : donne a Spark son propre nom sur le reseau prive. L'identite est dans le volume, donc elle demenage avec Spark.
+  # Aucun port ouvert sur la machine, pas de SSH, pas d'acces depuis Internet (Funnel absent). Les autres conteneurs ne peuvent pas s'en servir pour appeler ailleurs.
+  tailscale:
+    image: tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+    restart: unless-stopped
+    mem_limit: 160m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m,mode=1777", "/var/run:size=1m"]
+    environment:
+      TS_HOSTNAME: "@NOM@"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_AUTH_ONCE: "true"
+      TS_ACCEPT_DNS: "false"
+      TS_EXTRA_ARGS: "@ETIQUETTE@"
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes: ["tailscale_data:/var/lib/tailscale", "./config/tailscale:/config:ro"]
+    networks: [spark]
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+volumes:
+  beszel_data:
+  tailscale_data:

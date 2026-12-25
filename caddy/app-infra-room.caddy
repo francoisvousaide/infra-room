@@ -1,0 +1,5 @@
+# Infra Room ne sort jamais sur Internet : 404 sur l'hote public, page et webhooks compris.
+@infraroom path /infra-room /infra-room/* /apps/infra-room /apps/infra-room/* /webhook/infra-room /webhook/infra-room/* /webhook-test/infra-room /webhook-test/infra-room/*
+handle @infraroom {
+	error 404
+}

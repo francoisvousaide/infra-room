@@ -1,0 +1,313 @@
+{
+  "name": "Infra Room - relier OVH",
+  "nodes": [
+    {
+      "id": "jp0",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "infra-room/relier-ovh",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "infra-room-relier-ovh"
+    },
+    {
+      "id": "jp1",
+      "name": "Garde",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Seule l'entree privee de Caddy presente ce nom ; un appel venu d'Internet en porte un autre.\nconst j = $input.first().json, h = j.headers;\nif (h && h.host !== 'infra-room.prive') throw new Error('appel refuse');\nreturn [{ json: { retirer: (j.body || {}).retirer === true } }];"
+      }
+    },
+    {
+      "id": "jp2",
+      "name": "Retirer ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.retirer }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "jp20",
+      "name": "Oublier",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        -200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT jp_delier('OVH') AS etat",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    },
+    {
+      "id": "jp4",
+      "name": "Lire OVH",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "url": "https://eu.api.ovh.com/v1/domain",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpTemplatedCustomAuth",
+        "options": {
+          "timeout": 8000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpTemplatedCustomAuth": {
+          "id": "@OVH@",
+          "name": "Infra Room - OVH"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp5",
+      "name": "Trier OVH",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const c = Number($json.statusCode) || 0, b = $json.body;\n// La signature demandee par OVH est calculee dans le coffre de n8n : ce workflow ne voit jamais la cle. OVH dit en clair ce qui ne va pas.\nconst ovh = !!(b && typeof b === 'object' && b.class), dit = ovh ? String(b.message || '') : '', l = c === 200 && Array.isArray(b) ? b : null;\nconst tous = [...new Set((l || []).map(x => String(x).toLowerCase()).filter(x => /^[^\\s<>\"'\\/?&#%]{3,80}$/.test(x)))], noms = tous.slice(0, 100);\nconst non = ovh && [400, 401, 403].includes(c), etat = l ? 'bon' : !non || /time/i.test(dit) ? 'muet' : /granted/i.test(dit) ? 'droit' : 'cle', complet = !!l && noms.length === l.length;\nconst dns = x => `https://cloudflare-dns.com/dns-query?type=A&name=${encodeURIComponent(x)}`;\nreturn noms.length ? noms.flatMap(nom => [{ json: { etat, complet, nom, url: dns('www.' + nom) } }, { json: { etat, complet, nom, url: dns(nom) } }]) : [{ json: { etat, complet, url: dns('example.com') } }];"
+      }
+    },
+    {
+      "id": "jp6",
+      "name": "Annuaire",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/dns-json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 6000,
+          "batching": {
+            "batch": {
+              "batchSize": 20,
+              "batchInterval": 250
+            }
+          },
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "jp7",
+      "name": "Trier annuaire",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const z = $('Trier OVH').all().map(i => i.json), r = $input.all().map(i => i.json), etat = z[0].etat;\nif (z.length !== r.length) throw new Error('reponses manquantes');\nconst CHEZ = [[/\\.cfargotunnel\\.com$/, 'Tunnel Cloudflare'], [/\\.pages\\.dev$/, 'Cloudflare Pages'], [/\\.workers\\.dev$/, 'Cloudflare Workers'], [/\\.vercel(-dns(-\\d+)?)?\\.(com|app)$|^76\\.76\\.21\\.\\d+$/, 'Vercel'], [/\\.netlify\\.(app|com)$/, 'Netlify'], [/\\.github\\.io$/, 'GitHub Pages'], [/^213\\.186\\.33\\.5$/, 'OVH : attente ou redirection']];\nconst chez = v => { const c = String(v || '').toLowerCase().replace(/\\.$/, ''), t = CHEZ.find(x => x[0].test(c)); return t ? t[1] : c.replace(/[^\\p{L}\\p{N}.:_-]/gu, '').slice(0, 40); };\n\n// L'annuaire public dit ou mene un nom : la liste de ses etapes, null s'il n'a pas repondu.\nconst suite = x => { try { const f = JSON.parse(x.data ?? x.body); return Number(x.statusCode) === 200 && [0, 3].includes(f.Status) ? (Array.isArray(f.Answer) ? f.Answer : []).filter(a => a && [1, 5].includes(a.type)).sort((a, b) => b.type - a.type || (a.type === 1 ? String(a.data).localeCompare(String(b.data)) : 0)).map(a => chez(a.data)) : null; } catch (e) { return null; } };\nconst connus = CHEZ.map(x => x[1]), cible = (www, nu) => {\n  if (!www || !nu) return null;\n  const t = [...www, ...nu].find(x => connus.includes(x)); return t || nu[0] || www[0] || 'Pas de site à son adresse principale';\n};\nlet d;\nif (etat === 'cle' || etat === 'droit') d = { refus: true, droit: etat === 'droit' };\nelse if (etat !== 'bon') d = { muet: true };\nelse if (!z[0].nom) d = { domaines: [], complet: false, vide: true };\nelse { d = { complet: z[0].complet, domaines: [] }; for (let i = 0; i < z.length; i += 2) d.domaines.push({ nom: z[i].nom, bureau: 'OVH', cible: cible(suite(r[i]), suite(r[i + 1])) }); }\nreturn [{ json: { releve: JSON.stringify(d) } }];"
+      }
+    },
+    {
+      "id": "jp8",
+      "name": "Enregistrer OVH",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT CASE WHEN $1::jsonb->>'droit' = 'true' THEN jsonb_build_object('erreur', 'OVH accepte cette clé, mais elle n''a pas le droit de voir tes domaines. Recrée-la avec le lien, sans changer les droits')\n  WHEN $1::jsonb->>'refus' = 'true' THEN jsonb_build_object('erreur', 'OVH refuse cette clé. Vérifie les trois valeurs')\n  WHEN $1::jsonb->>'muet' = 'true' THEN jsonb_build_object('erreur', 'OVH ne répond pas. Réessaie dans un instant')\n  WHEN $1::jsonb->'domaines' = '[]' THEN jsonb_build_object('erreur', 'OVH ne montre aucun domaine sur ce compte')\n  ELSE jp_ovh($1::jsonb, true) END AS etat",
+        "options": {
+          "queryReplacement": "={{ [$json.releve] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "@RW@",
+          "name": "spark-app-rw"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Garde",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Garde": {
+      "main": [
+        [
+          {
+            "node": "Retirer ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retirer ?": {
+      "main": [
+        [
+          {
+            "node": "Oublier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Lire OVH",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire OVH": {
+      "main": [
+        [
+          {
+            "node": "Trier OVH",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier OVH": {
+      "main": [
+        [
+          {
+            "node": "Annuaire",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Annuaire": {
+      "main": [
+        [
+          {
+            "node": "Trier annuaire",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trier annuaire": {
+      "main": [
+        [
+          {
+            "node": "Enregistrer OVH",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "executionTimeout": 45
+  }
+}
