@@ -72,4 +72,4 @@ Pour mesurer une machine, clique sur « Mémoire et disque » : la carte donne u
 
 ## Licence
 
-Infra Room est sous [licence MIT](LICENSE). Spark, Beszel, n8n et les autres logiciels installés à côté gardent chacun leur propre licence.
+Infra Room est sous [licence MIT](LICENSE). Elle ne couvre pas les logiciels installés à côté : Beszel, n8n et les autres gardent leur propre licence, et celle de Spark (spark-kit) n'est pas encore définie par ses auteurs.
