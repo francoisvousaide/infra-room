@@ -47,7 +47,7 @@ ENV = dict(os.environ)
 etape(f'Préparation : {platform.platform()}')
 suf = 'windows_amd64.zip' if WIN else 'darwin_arm64.tar.gz' if MAC else 'linux_amd64.tar.gz'
 hub, caddy = prendre('henrygd/beszel', B, 'beszel_' + suf, 'beszel'), prendre('caddyserver/caddy', K, f'caddy_{K}_' + suf.replace('darwin', 'mac'), 'caddy')
-(T / 'Caddyfile').write_text('{\n\tadmin off\n\tskip_install_trust\n\tstorage file_system "%s"\n}\n%s, %s {\n\ttls internal\n\treverse_proxy /api/beszel/agent-connect 127.0.0.1:8090\n\trespond /infra-room/ ok\n}\n' % ((T / 'c').as_posix(), H, H2))
+(T / 'Caddyfile').write_text('{\n\tadmin off\n\tauto_https disable_redirects\n\tskip_install_trust\n\tstorage file_system "%s"\n}\n%s, %s {\n\ttls internal\n\treverse_proxy /api/beszel/agent-connect 127.0.0.1:8090\n\trespond /infra-room/ ok\n}\n' % ((T / 'c').as_posix(), H, H2))
 subprocess.Popen([hub, 'serve', '--http', '127.0.0.1:8090', '--dir', str(T / 'hub')], stdout=open(T / 'hub.txt', 'w'), stderr=subprocess.STDOUT)
 subprocess.Popen([caddy, 'run', '--config', str(T / 'Caddyfile')], stdout=open(T / 'caddy.txt', 'w'), stderr=subprocess.STDOUT)
 racine = T / 'c/pki/authorities/local/root.crt'
